@@ -9,6 +9,7 @@ This module owns app construction; per-feature routes live in
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -37,7 +38,16 @@ def create_app() -> FastAPI:
         "backend started — pyfeat-live v%s", pyfeatlive_core.__version__
     )
 
+    @contextlib.asynccontextmanager
+    async def _lifespan(app: FastAPI):
+        yield
+        # The experimental LivePortrait renderer may own worker processes; stop them with the app.
+        sess = getattr(app.state, "generate_liveportrait", None)
+        if sess is not None and hasattr(sess, "close"):
+            sess.close()
+
     app = FastAPI(
+        lifespan=_lifespan,
         title="pyfeat-live v2",
         version=pyfeatlive_core.__version__,
         docs_url="/api/docs",
@@ -97,6 +107,7 @@ def create_app() -> FastAPI:
     app.include_router(analyze_router.router)
     from backend.routers import generate as generate_router
     app.include_router(generate_router.router)
+
     from backend.routers import studio as studio_router
     app.include_router(studio_router.router)
 

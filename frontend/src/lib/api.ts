@@ -442,15 +442,21 @@ export const generateApi = {
   // per-identity LIVE edit: IOU-tracked faces, each with its own edit; returns the edited frame + tracked slots
   editFrameLiveMulti: async (
     jpeg: Blob,
-    opts: { editsMap: Record<string, unknown>; maxFaces: number; reset?: boolean },
+    opts: { editsMap: Record<string, unknown>; maxFaces: number; reset?: boolean; renderer?: 'liveportrait' },
   ): Promise<{ blob: Blob; faces: { bbox: number[]; slot: number }[] }> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg', 'X-Live': '1', 'X-Live-Multi': '1',
       'X-Face-Edits-Map': JSON.stringify(opts.editsMap), 'X-Max-Faces': String(opts.maxFaces),
     };
     if (opts.reset) headers['X-Live-Reset'] = '1';
+    if (opts.renderer) headers['X-Renderer'] = opts.renderer;
     const r = await fetch('/api/generate/frame', { method: 'POST', headers, body: jpeg });
-    if (!r.ok) throw new ApiError(r.status, `editFrameLiveMulti: ${r.status} ${r.statusText}`);
+    if (!r.ok) {
+      // surface the backend's reason (e.g. "LivePortrait renderer unavailable: ...") when it sends one
+      let detail = '';
+      try { detail = (await r.clone().json()).detail ?? ''; } catch { /* non-JSON error body */ }
+      throw new ApiError(r.status, `editFrameLiveMulti: ${r.status} ${detail || r.statusText}`);
+    }
     let faces: { bbox: number[]; slot: number }[] = [];
     try { faces = JSON.parse(r.headers.get('X-Faces') || '[]'); } catch { faces = []; }
     return { blob: await r.blob(), faces };

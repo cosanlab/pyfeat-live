@@ -213,27 +213,51 @@
     }
   }
 
+  // The LivePortrait renderer is a multi-stage pipeline on the backend: it only reaches its
+  // frame rate when a few frames are in flight at once (3 measured best: ~34 fps at ~85 ms
+  // latency; more only adds latency). Every other renderer handles one frame at a time.
+  const LP_IN_FLIGHT = 3;
+  type LoopShared = {
+    fpsWin: number[];
+    firstFrame: boolean;                        // reset the server-side live session at stream start
+    lastRenderer: 'liveportrait' | undefined;
+    seq: number;                                // capture order
+    drawn: number;                              // newest sequence number already on screen
+  };
+
   async function runLoop(signal: AbortSignal) {
     if (!captureCanvas) captureCanvas = document.createElement('canvas');
-    const fpsWin: number[] = [];
-    let firstFrame = true;   // reset the server-side live session at stream start
+    const shared: LoopShared = {
+      fpsWin: [], firstFrame: true, seq: 0, drawn: -1,
+      lastRenderer: experimental.generateLivePortrait ? 'liveportrait' : undefined,
+    };
+    // One worker per in-flight slot; surplus workers idle unless the pipelined renderer is on.
+    await Promise.all(Array.from({ length: LP_IN_FLIGHT }, (_, i) => runWorker(signal, shared, i)));
+  }
+
+  async function runWorker(signal: AbortSignal, shared: LoopShared, idx: number) {
+    const cap = captureCanvas ?? (captureCanvas = document.createElement('canvas'));
+    if (idx) await new Promise((r) => setTimeout(r, 11 * idx));   // stagger the first captures
     while (!signal.aborted && isStreaming && mode === 'live') {
+      if (idx >= (experimental.generateLivePortrait ? LP_IN_FLIGHT : 1)) { await new Promise((r) => setTimeout(r, 100)); continue; }
       if (!videoEl || videoEl.readyState < 2) { await new Promise((r) => setTimeout(r, 33)); continue; }
       const sW = videoEl.videoWidth, sH = videoEl.videoHeight;
       const s = Math.min(1, DET_BUDGET / Math.max(sW, sH));
       const dW = Math.max(1, Math.round(sW * s)), dH = Math.max(1, Math.round(sH * s));
-      if (captureCanvas.width !== dW) captureCanvas.width = dW;
-      if (captureCanvas.height !== dH) captureCanvas.height = dH;
-      captureCanvas.getContext('2d')!.drawImage(videoEl, 0, 0, dW, dH);
+      if (cap.width !== dW) cap.width = dW;
+      if (cap.height !== dH) cap.height = dH;
+      cap.getContext('2d')!.drawImage(videoEl, 0, 0, dW, dH);
       // SYNCHRONOUS toDataURL (~3ms) instead of toBlob/convertToBlob, which stall ~1s while a
       // webcam MediaStream is active (Chromium async-task starvation). Decode base64 -> Blob inline.
-      const dataURL = captureCanvas.toDataURL('image/jpeg', 0.9);
+      const dataURL = cap.toDataURL('image/jpeg', 0.9);
       const b64 = atob(dataURL.slice(dataURL.indexOf(',') + 1));
       const arr = new Uint8Array(b64.length);
       for (let i = 0; i < b64.length; i++) arr[i] = b64.charCodeAt(i);
       const blob = new Blob([arr], { type: 'image/jpeg' });
       if (signal.aborted) return;
+      const seq = shared.seq++;
       let editedBlob: Blob;
+      let sentReset = false;
       try {
         // per-identity: persist the selected person's controls, send the per-slot edit map
         if (selSlot !== null && liveEdits[selSlot]) liveEdits[selSlot] = snapshotControls();
@@ -244,8 +268,13 @@
           // live-multi renderer 500s on an edit with no expression/aus/blendshapes.
           if (p.aus || p.blendshapes || p.expression) editsMap[s] = p;
         }
-        const res = await generateApi.editFrameLiveMulti(blob, { editsMap, maxFaces: MAX_LIVE_FACES, reset: firstFrame });
-        firstFrame = false;
+        // experimental: swap the renderer, and reset the server session when the choice changes mid-stream
+        const renderer = experimental.generateLivePortrait ? 'liveportrait' as const : undefined;
+        if (renderer !== shared.lastRenderer) { shared.firstFrame = true; shared.lastRenderer = renderer; }
+        sentReset = shared.firstFrame;
+        shared.firstFrame = false;                       // cleared at send time so only one in-flight frame resets
+        const res = await generateApi.editFrameLiveMulti(blob, { editsMap, maxFaces: MAX_LIVE_FACES, reset: sentReset, renderer });
+        if (seq < shared.drawn) continue;                // a newer frame is already shown -> drop this one
         apiError = null;
         editedBlob = res.blob;
         liveSlots = res.faces;
@@ -272,10 +301,13 @@
         }
       } catch (e: any) {
         if (signal.aborted) return;
+        if (sentReset) shared.firstFrame = true;         // the reset never landed -> send it again
         apiError = e.message; await new Promise((r) => setTimeout(r, 250)); continue;
       }
       if (signal.aborted) return;
       const bmp = await createImageBitmap(editedBlob);
+      if (seq < shared.drawn) { bmp.close?.(); continue; }   // overtaken while decoding
+      shared.drawn = seq;
       liveW = bmp.width; liveH = bmp.height;
       if (displayCanvas) {
         const ctx = displayCanvas.getContext('2d')!;
@@ -291,9 +323,9 @@
       }
       bmp.close?.();
       const now = performance.now();
-      fpsWin.push(now);
-      while (fpsWin.length && fpsWin[0]! < now - 1000) fpsWin.shift();
-      fps = fpsWin.length;
+      shared.fpsWin.push(now);
+      while (shared.fpsWin.length && shared.fpsWin[0]! < now - 1000) shared.fpsWin.shift();
+      fps = shared.fpsWin.length;
     }
   }
 
