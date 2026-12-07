@@ -2,6 +2,7 @@
 frame pipeline (single-worker executor + lock) but bakes the edit server-side."""
 from __future__ import annotations
 
+import threading
 import asyncio
 import io
 import json
@@ -58,6 +59,16 @@ def _live_sync(session, img: Image.Image, expression, strength: float, mouth_mod
     return _encode_jpeg(out)
 
 
+def _lp_still_sync(session, img: Image.Image, expression, strength: float, aus, blendshapes=None) -> bytes:
+    out = session.edit_image(np.asarray(img), expression=(None if (aus or blendshapes) else expression),
+                             aus=aus, strength=strength, blendshapes=blendshapes)
+    return _encode_jpeg(out)
+
+
+def _lp_faces_sync(session, img: Image.Image, face_edits) -> bytes:
+    return _encode_jpeg(session.edit_faces(np.asarray(img), face_edits))
+
+
 def _live_multi_sync(session, img: Image.Image, edits_map, max_faces):
     # per-identity live edit: IOU-track faces -> apply each slot's own edit -> (jpeg, tracked faces)
     out, faces = session.edit_multi(np.asarray(img), edits_map, max_faces=max_faces)
@@ -82,7 +93,14 @@ def _get_lp_session(app):
         # Its RetinaFace (the only in-process torch model in pipelined mode) must run on the
         # single GPU worker like every other model in this process (see backend.gpu). The
         # session calls this hook from its own feeder thread, never from the GPU worker.
-        sess = LivePortraitSession(device=_pick_device(), run_on_gpu=lambda fn: _EXECUTOR.submit(fn).result())
+        def _on_gpu(fn):
+            # Serial (non-pipelined) rendering already runs ON the single GPU worker; submitting to it
+            # from itself would wait forever. Call straight through in that case.
+            if threading.current_thread().name.startswith("gpu"):
+                return fn()
+            return _EXECUTOR.submit(fn).result()
+
+        sess = LivePortraitSession(device=_pick_device(), run_on_gpu=_on_gpu)
         app.state.generate_liveportrait = sess
     return sess
 
@@ -232,6 +250,9 @@ async def generate_frame(request: Request) -> Response:
             if request.headers.get("X-Live-Reset"):
                 session.reset()
             jpeg = await loop.run_in_executor(_EXECUTOR, _live_sync, session, img, expression, strength, mouth_mode, aus, blendshapes)
+        elif lp:                                             # still image, LivePortrait renderer -> stateless
+            session = await _lp_session_async(request.app)
+            jpeg = await loop.run_in_executor(_EXECUTOR, _lp_still_sync, session, img, expression, strength, aus, blendshapes)
         else:                                                # still image -> stateless
             editor = await _editor_async(request.app)
             jpeg = await loop.run_in_executor(_EXECUTOR, _edit_sync, editor, img, expression, strength, mouth_mode, aus, blendshapes)
@@ -257,7 +278,7 @@ async def generate_detect(request: Request) -> dict:
     except ValueError:
         min_score = 0.9
     loop = asyncio.get_running_loop()
-    editor = await _editor_async(request.app)
+    editor = await (_lp_session_async(request.app) if _use_liveportrait(request) else _editor_async(request.app))
     async with request.app.state.generate_lock:
         boxes = await loop.run_in_executor(_EXECUTOR, lambda: editor.detect_faces(np.asarray(img), min_score=min_score))
     return {"faces": boxes}
@@ -285,8 +306,12 @@ async def generate_frame_multi(request: Request) -> Response:
         raise HTTPException(400, f"bad X-Face-Edits header: {exc}") from exc
     loop = asyncio.get_running_loop()
     async with request.app.state.generate_lock:
-        editor = await _editor_async(request.app)
-        jpeg = await loop.run_in_executor(_EXECUTOR, _edit_faces_sync, editor, img, face_edits)
+        if _use_liveportrait(request):
+            session = await _lp_session_async(request.app)
+            jpeg = await loop.run_in_executor(_EXECUTOR, _lp_faces_sync, session, img, face_edits)
+        else:
+            editor = await _editor_async(request.app)
+            jpeg = await loop.run_in_executor(_EXECUTOR, _edit_faces_sync, editor, img, face_edits)
     return Response(content=jpeg, media_type="image/jpeg")
 
 
@@ -301,11 +326,14 @@ def _animate_sync(editor, img, expression, aus, strength, mouth_mode, frames, fp
     container = av.open(buf, mode="w", format="mp4")
     stream = container.add_stream("h264", rate=fps)
     stream.width, stream.height, stream.pix_fmt = W, H, "yuv420p"
-    for i in range(frames):
-        t = i / (frames - 1) if frames > 1 else 1.0
-        s = strength * math.sin(math.pi * t)                                  # onset + offset (loops seamlessly)
-        f = editor.edit_frame(arr, expression=(None if (aus or blendshapes) else expression), aus=aus,
-                              strength=float(s), mouth_mode=mouth_mode, blendshapes=blendshapes)
+    ramp = [strength * math.sin(math.pi * (i / (frames - 1) if frames > 1 else 1.0)) for i in range(frames)]   # onset + offset (loops seamlessly)
+    expr = None if (aus or blendshapes) else expression
+    if hasattr(editor, "animate"):                                            # LivePortraitSession: faces detected once
+        rendered = editor.animate(arr, ramp, expression=expr, aus=aus, blendshapes=blendshapes)
+    else:
+        rendered = (editor.edit_frame(arr, expression=expr, aus=aus, strength=float(s), mouth_mode=mouth_mode,
+                                      blendshapes=blendshapes) for s in ramp)
+    for f in rendered:
         for p in stream.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(f), format="rgb24")):
             container.mux(p)
     for p in stream.encode():
@@ -335,7 +363,7 @@ async def generate_animate(request: Request) -> Response:
     except ValueError:
         fps = 12
     loop = asyncio.get_running_loop()
-    editor = await _editor_async(request.app)
+    editor = await (_lp_session_async(request.app) if _use_liveportrait(request) else _editor_async(request.app))
     async with request.app.state.generate_lock:
         mp4 = await loop.run_in_executor(_EXECUTOR, _animate_sync, editor, img, expression, aus,
                                          strength, mouth_mode, frames, fps, blendshapes)

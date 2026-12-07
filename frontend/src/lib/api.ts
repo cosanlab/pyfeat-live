@@ -423,7 +423,7 @@ export const generateApi = {
   editFrame: async (
     jpeg: Blob,
     ctrl: { expression: string; strength: number; mouthMode: string; aus?: Record<string, number> | null;
-            blendshapes?: Record<string, number> | null; live?: boolean; liveReset?: boolean },
+            blendshapes?: Record<string, number> | null; live?: boolean; liveReset?: boolean; renderer?: 'liveportrait' },
   ): Promise<Blob> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg',
@@ -435,6 +435,7 @@ export const generateApi = {
     if (ctrl.aus && Object.keys(ctrl.aus).length > 0) headers['X-AUs'] = JSON.stringify(ctrl.aus);
     if (ctrl.blendshapes && Object.keys(ctrl.blendshapes).length > 0) headers['X-Blendshapes'] = JSON.stringify(ctrl.blendshapes);
     if (ctrl.live) { headers['X-Live'] = '1'; if (ctrl.liveReset) headers['X-Live-Reset'] = '1'; }   // stateful mouth-stabilized stream
+    if (ctrl.renderer) headers['X-Renderer'] = ctrl.renderer;
     const r = await fetch('/api/generate/frame', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `generateFrame: ${r.status} ${r.statusText}`);
     return r.blob();
@@ -462,8 +463,10 @@ export const generateApi = {
     return { blob: await r.blob(), faces };
   },
   // detect every face (bboxes, left-to-right) so the UI can offer a per-face picker
-  detectFaces: async (jpeg: Blob): Promise<{ bbox: number[]; score?: number }[]> => {
-    const r = await fetch('/api/generate/detect', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg });
+  detectFaces: async (jpeg: Blob, renderer?: 'liveportrait'): Promise<{ bbox: number[]; score?: number }[]> => {
+    const headers: Record<string, string> = { 'Content-Type': 'image/jpeg' };
+    if (renderer) headers['X-Renderer'] = renderer;
+    const r = await fetch('/api/generate/detect', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `detectFaces: ${r.status} ${r.statusText}`);
     return (await r.json()).faces;
   },
@@ -472,10 +475,11 @@ export const generateApi = {
     jpeg: Blob,
     faceEdits: Array<{ bbox: number[]; expression?: string; aus?: Record<string, number> | null;
                        blendshapes?: Record<string, number> | null; strength: number; mouth_mode: string }>,
+    renderer?: 'liveportrait',
   ): Promise<Blob> => {
-    const r = await fetch('/api/generate/frame-multi', {
-      method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Face-Edits': JSON.stringify(faceEdits) }, body: jpeg,
-    });
+    const headers: Record<string, string> = { 'Content-Type': 'image/jpeg', 'X-Face-Edits': JSON.stringify(faceEdits) };
+    if (renderer) headers['X-Renderer'] = renderer;
+    const r = await fetch('/api/generate/frame-multi', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `editFrameMulti: ${r.status} ${r.statusText}`);
     return r.blob();
   },
@@ -508,7 +512,7 @@ export const generateApi = {
   animate: async (
     jpeg: Blob,
     ctrl: { expression: string; strength: number; mouthMode: string; aus?: Record<string, number> | null;
-            blendshapes?: Record<string, number> | null },
+            blendshapes?: Record<string, number> | null; renderer?: 'liveportrait' },
     opts: { frames: number; fps: number } = { frames: 20, fps: 12 },
   ): Promise<Blob> => {
     const headers: Record<string, string> = {
@@ -521,6 +525,7 @@ export const generateApi = {
     if (ctrl.expression) headers['X-Expression'] = ctrl.expression;
     if (ctrl.aus && Object.keys(ctrl.aus).length > 0) headers['X-AUs'] = JSON.stringify(ctrl.aus);
     if (ctrl.blendshapes && Object.keys(ctrl.blendshapes).length > 0) headers['X-Blendshapes'] = JSON.stringify(ctrl.blendshapes);
+    if (ctrl.renderer) headers['X-Renderer'] = ctrl.renderer;
     const r = await fetch('/api/generate/animate', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `generateAnimate: ${r.status} ${r.statusText}`);
     return r.blob();

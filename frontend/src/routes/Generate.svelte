@@ -78,8 +78,11 @@
   // per-AU controls (the 8 AUs the generator/PLS actually lands)
   let ctrlMode = $state<'preset' | 'aus' | 'blendshapes'>('preset');
   const AU_LIST: [string, string][] = [
-    ['AU01', 'Inner brow'], ['AU02', 'Outer brow'], ['AU04', 'Brow lower'], ['AU06', 'Cheek raise'],
-    ['AU09', 'Nose wrinkle'], ['AU12', 'Lip corner'], ['AU25', 'Lips part'], ['AU26', 'Jaw drop'],
+    ['AU01', 'Inner brow'], ['AU02', 'Outer brow'], ['AU04', 'Brow lower'], ['AU05', 'Upper lid raise'],
+    ['AU06', 'Cheek raise'], ['AU07', 'Lid tighten'], ['AU09', 'Nose wrinkle'], ['AU10', 'Upper lip raise'],
+    ['AU11', 'Nasolabial deepen'], ['AU12', 'Lip corner'], ['AU14', 'Dimpler'], ['AU15', 'Lip corner depress'],
+    ['AU17', 'Chin raise'], ['AU20', 'Lip stretch'], ['AU23', 'Lip tighten'], ['AU24', 'Lip press'],
+    ['AU25', 'Lips part'], ['AU26', 'Jaw drop'], ['AU28', 'Lip suck'], ['AU43', 'Eyes closed'],
   ];
   let aus = $state<Record<string, number>>(Object.fromEntries(AU_LIST.map(([k]) => [k, 0])));
 
@@ -124,6 +127,16 @@
     ['Tongue', ['tongueOut']],
   ];
   const BS_ALL = BS_GROUPS.flatMap(([, ns]) => ns);
+  // LivePortrait renders Live, Image and the animation export; Mesh mode is geometry only.
+  const lpRenderer = $derived(experimental.generateLivePortrait ? ('liveportrait' as const) : undefined);
+  // Shapes the LivePortrait blendshape map cannot drive (their training labels never fire, or the map has
+  // no row for them). Hidden while that renderer is active; the mesh/image renderer still shows them.
+  const LP_DEAD_BS = new Set(['cheekPuff', 'cheekSquintLeft', 'cheekSquintRight', 'noseSneerLeft', 'noseSneerRight',
+                              'jawForward', 'jawLeft', 'jawRight', 'mouthClose', 'tongueOut']);
+  const bsGroups = $derived(
+    mode !== 'mesh' && experimental.generateLivePortrait
+      ? BS_GROUPS.map(([g, ns]) => [g, ns.filter((n) => !LP_DEAD_BS.has(n))] as [string, string[]]).filter(([, ns]) => ns.length > 0)
+      : BS_GROUPS);
   let bs = $state<Record<string, number>>(Object.fromEntries(BS_ALL.map((n) => [n, 0])));
   function activeBlendshapes(): Record<string, number> | null {
     if (ctrlMode !== 'blendshapes') return null;
@@ -223,14 +236,38 @@
     lastRenderer: 'liveportrait' | undefined;
     seq: number;                                // capture order
     drawn: number;                              // newest sequence number already on screen
+    camFrame: number;                           // camera frames presented so far
+    captured: number;                           // newest camera frame a worker has already sent
+    waiters: (() => void)[];                    // workers parked until the next camera frame
   };
+
+  // Count camera frames as the <video> presents them, so each one is sent at most once. Without
+  // this the workers re-send the same frame as fast as the backend answers (hundreds of requests
+  // a second when the edit is a no-op), which starves everything else on the machine.
+  function watchCameraFrames(signal: AbortSignal, shared: LoopShared) {
+    const wake = () => { const w = shared.waiters; shared.waiters = []; for (const r of w) r(); };
+    const tick = () => {
+      if (signal.aborted) return;
+      shared.camFrame++;
+      wake();
+      schedule();
+    };
+    const schedule = () => {
+      const v = videoEl as (HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }) | undefined;
+      if (v?.requestVideoFrameCallback) v.requestVideoFrameCallback(tick);
+      else setTimeout(tick, 33);                // no per-frame callback (or no <video> yet): pace at ~30 Hz
+    };
+    signal.addEventListener('abort', wake, { once: true });   // release parked workers on stop
+    schedule();
+  }
 
   async function runLoop(signal: AbortSignal) {
     if (!captureCanvas) captureCanvas = document.createElement('canvas');
     const shared: LoopShared = {
-      fpsWin: [], firstFrame: true, seq: 0, drawn: -1,
+      fpsWin: [], firstFrame: true, seq: 0, drawn: -1, camFrame: 0, captured: 0, waiters: [],
       lastRenderer: experimental.generateLivePortrait ? 'liveportrait' : undefined,
     };
+    watchCameraFrames(signal, shared);
     // One worker per in-flight slot; surplus workers idle unless the pipelined renderer is on.
     await Promise.all(Array.from({ length: LP_IN_FLIGHT }, (_, i) => runWorker(signal, shared, i)));
   }
@@ -241,6 +278,11 @@
     while (!signal.aborted && isStreaming && mode === 'live') {
       if (idx >= (experimental.generateLivePortrait ? LP_IN_FLIGHT : 1)) { await new Promise((r) => setTimeout(r, 100)); continue; }
       if (!videoEl || videoEl.readyState < 2) { await new Promise((r) => setTimeout(r, 33)); continue; }
+      if (shared.camFrame <= shared.captured) {          // no new camera frame yet -> park until one arrives
+        await new Promise<void>((r) => shared.waiters.push(r));
+        continue;
+      }
+      shared.captured = shared.camFrame;                 // claim it (single-threaded: no other worker can interleave here)
       const sW = videoEl.videoWidth, sH = videoEl.videoHeight;
       const s = Math.min(1, DET_BUDGET / Math.max(sW, sH));
       const dW = Math.max(1, Math.round(sW * s)), dH = Math.max(1, Math.round(sH * s));
@@ -381,8 +423,10 @@
   // matches extract_face_square_pad_torch, so the drawn box reflects what gets edited (not the tight
   // RetinaFace detection, which only spans eyes/nose).
   function editRegion(b: number[]): number[] {
-    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
-    const half = (Math.max(b[2] - b[0], b[3] - b[1]) * 1.2) / 2;
+    // LivePortrait crops a looser square: 2.0 x the box, shifted up 4% (LivePortraitSession crop_scale / crop_shift_y).
+    const scale = lpRenderer ? 2.0 : 1.2;
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2 + (lpRenderer ? -0.04 * Math.max(b[2] - b[0], b[3] - b[1]) * scale : 0);
+    const half = (Math.max(b[2] - b[0], b[3] - b[1]) * scale) / 2;
     return [cx - half, cy - half, cx + half, cy + half];
   }
   function srcJpeg(): Promise<Blob> {                                 // full-res source as a jpeg (quality matters for a still)
@@ -403,7 +447,7 @@
     srcBitmap?.close?.();
     srcBitmap = await createImageBitmap(f);
     try {                                          // detect faces for the per-face picker; each starts from current controls
-      const det = await generateApi.detectFaces(await srcJpeg());
+      const det = await generateApi.detectFaces(await srcJpeg(), lpRenderer);
       faceBoxes = det.map((d) => d.bbox);
       const base = snapshotControls();
       faceEdits = faceBoxes.map(() => ({ ...base, aus: { ...base.aus }, bs: { ...base.bs } }));
@@ -428,9 +472,9 @@
       let edited: Blob;
       if (faceBoxes.length) {                      // selective per-face edit (each face its own params)
         if (faceEdits[selFace]) faceEdits[selFace] = snapshotControls();
-        edited = await generateApi.editFrameMulti(jpeg, faceBoxes.map((b, i) => faceEditPayload(faceEdits[i], b)));
+        edited = await generateApi.editFrameMulti(jpeg, faceBoxes.map((b, i) => faceEditPayload(faceEdits[i], b)), lpRenderer);
       } else {                                     // no faces detected -> whole-frame edit
-        edited = await generateApi.editFrame(jpeg, { expression, strength, mouthMode, aus: activeAus(), blendshapes: activeBlendshapes() });
+        edited = await generateApi.editFrame(jpeg, { expression, strength, mouthMode, aus: activeAus(), blendshapes: activeBlendshapes(), renderer: lpRenderer });
       }
       if (editedUrl) URL.revokeObjectURL(editedUrl);
       editedUrl = URL.createObjectURL(edited);
@@ -450,7 +494,7 @@
       c.getContext('2d')!.drawImage(srcBitmap, 0, 0);
       const jpeg: Blob = await new Promise((res, rej) =>
         c.toBlob((b) => (b ? res(b) : rej(new Error('encode failed'))), 'image/jpeg', 0.92));
-      const mp4 = await generateApi.animate(jpeg, { expression, strength, mouthMode, aus: activeAus(), blendshapes: activeBlendshapes() });
+      const mp4 = await generateApi.animate(jpeg, { expression, strength, mouthMode, aus: activeAus(), blendshapes: activeBlendshapes(), renderer: lpRenderer });
       if (animUrl) URL.revokeObjectURL(animUrl);
       animUrl = URL.createObjectURL(mp4);
     } catch (e: any) { apiError = e.message; }
@@ -598,7 +642,7 @@
       {/if}
     </div>
 
-    <aside class="w-[220px] p-4 bg-zinc-900 border-l border-zinc-900 space-y-4">
+    <aside class="w-[220px] p-4 bg-zinc-900 border-l border-zinc-900 space-y-4 overflow-y-auto">
       <div class={sectionLabel}>Source</div>
       {#if mode === 'live'}
         {#if cameraStore.devices.length > 0}
@@ -709,7 +753,7 @@
             <span class={fieldLabel}>Action units</span>
             <button class="text-[10px] text-zinc-500 hover:text-zinc-300" onclick={resetAus}>reset</button>
           </div>
-          <div class="space-y-2">
+          <div class="space-y-2 max-h-[44vh] overflow-y-auto pr-1">
             {#each AU_LIST as [au, label]}
               <div>
                 <div class="flex justify-between text-[10px] text-zinc-400"><span>{au} · {label}</span><span>{aus[au].toFixed(1)}</span></div>
@@ -725,12 +769,12 @@
             <button class="text-[10px] text-zinc-500 hover:text-zinc-300" onclick={resetBs}>reset</button>
           </div>
           <div class="space-y-1.5 max-h-[44vh] overflow-y-auto pr-1">
-            {#each BS_GROUPS as [group, names]}
+            {#each bsGroups as [group, names]}
               <div class="text-[9px] uppercase tracking-wider text-zinc-600 font-semibold pt-1.5">{group}</div>
               {#each names as n}
                 <div>
-                  <div class="flex justify-between text-[10px] text-zinc-400"><span>{bsLabel(n)}</span><span>{bs[n].toFixed(1)}</span></div>
-                  <input type="range" min="0" max="1.5" step="0.1" bind:value={bs[n]} class="w-full accent-green-500" />
+                  <div class="flex justify-between text-[10px] text-zinc-400"><span>{bsLabel(n)}</span><span>{bs[n].toFixed(2)}</span></div>
+                  <input type="range" min="0" max="1" step="0.05" bind:value={bs[n]} class="w-full accent-green-500" />
                 </div>
               {/each}
             {/each}
@@ -750,7 +794,7 @@
           <GazePad yaw={gaze.yaw} pitch={gaze.pitch} onChange={(g) => (gaze = g)} />
         </div>
       {/if}
-      {#if mode !== 'mesh'}
+      {#if mode !== 'mesh' && !experimental.generateLivePortrait}
         <div>
           <div class={fieldLabel}>Teeth</div>
           <select bind:value={mouthMode} class={selectCls}>
