@@ -23,8 +23,11 @@
 # MACOSX_DEPLOYMENT_TARGET is needed; CI dry-run-installs the result on macOS
 # and Windows runners (verify-runtime-lock.yml). See README.md here.)
 py-feat==2.1.3
-pyfeat-generator==0.1.1
-torchcodec==0.14.0  # match torch 2.12 (transitive via py-feat resolves to a stale 0.11 otherwise)
+pyfeat-generator==0.1.2  # LivePortrait renderer (vendored code; weights/Core ML/maps download from HF on first use)
+# torch 2.15.0: the LivePortrait warp on MPS runs at about half speed on 2.12.1 (12.8 vs 25.7 fps, M5 Max).
+torch==2.15.0
+torchvision==0.29.2
+torchcodec==0.14.0  # pinned: transitive via py-feat resolves to a stale 0.11 otherwise
 fastapi>=0.115
 uvicorn[standard]>=0.34
 python-multipart>=0.0.18
