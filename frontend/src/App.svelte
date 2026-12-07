@@ -10,6 +10,7 @@
   import Viewer from './routes/Viewer.svelte';
   import Studio from './routes/Studio.svelte';
   import { experimental } from './lib/experimental.svelte';
+  import { ensureLpModels } from './lib/lpModels.svelte';
   import LogsDrawer from './lib/components/LogsDrawer.svelte';
   import type { View } from './lib/types';
 
@@ -28,6 +29,7 @@
   });
 
   onMount(() => {
+    void ensureLpModels();   // resumes/starts the model download if a Generate image mode is already enabled
     // The native "Py-feat → Settings…" menu item (Rust) emits this. Tauri only;
     // in a plain browser __TAURI_INTERNALS__ is absent, so skip the listener
     // (Settings is intentionally unreachable in the browser).

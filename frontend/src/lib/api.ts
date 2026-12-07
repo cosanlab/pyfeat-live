@@ -422,19 +422,18 @@ export const analyzeApi = {
 export const generateApi = {
   editFrame: async (
     jpeg: Blob,
-    ctrl: { expression: string; strength: number; mouthMode: string; aus?: Record<string, number> | null;
+    ctrl: { expression: string; strength: number; aus?: Record<string, number> | null;
             blendshapes?: Record<string, number> | null; live?: boolean; liveReset?: boolean },
   ): Promise<Blob> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg',
       'X-Expression': ctrl.expression,
       'X-Strength': String(ctrl.strength),
-      'X-Mouth-Mode': ctrl.mouthMode,
     };
     // per-AU / per-blendshape dict (overrides the preset server-side); only sent when non-empty
     if (ctrl.aus && Object.keys(ctrl.aus).length > 0) headers['X-AUs'] = JSON.stringify(ctrl.aus);
     if (ctrl.blendshapes && Object.keys(ctrl.blendshapes).length > 0) headers['X-Blendshapes'] = JSON.stringify(ctrl.blendshapes);
-    if (ctrl.live) { headers['X-Live'] = '1'; if (ctrl.liveReset) headers['X-Live-Reset'] = '1'; }   // stateful mouth-stabilized stream
+    if (ctrl.live) { headers['X-Live'] = '1'; if (ctrl.liveReset) headers['X-Live-Reset'] = '1'; }   // stateful tracked stream
     const r = await fetch('/api/generate/frame', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `generateFrame: ${r.status} ${r.statusText}`);
     return r.blob();
@@ -450,14 +449,20 @@ export const generateApi = {
     };
     if (opts.reset) headers['X-Live-Reset'] = '1';
     const r = await fetch('/api/generate/frame', { method: 'POST', headers, body: jpeg });
-    if (!r.ok) throw new ApiError(r.status, `editFrameLiveMulti: ${r.status} ${r.statusText}`);
+    if (!r.ok) {
+      // surface the backend's reason (e.g. "LivePortrait renderer unavailable: ...") when it sends one
+      let detail = '';
+      try { detail = (await r.clone().json()).detail ?? ''; } catch { /* non-JSON error body */ }
+      throw new ApiError(r.status, `editFrameLiveMulti: ${r.status} ${detail || r.statusText}`);
+    }
     let faces: { bbox: number[]; slot: number }[] = [];
     try { faces = JSON.parse(r.headers.get('X-Faces') || '[]'); } catch { faces = []; }
     return { blob: await r.blob(), faces };
   },
   // detect every face (bboxes, left-to-right) so the UI can offer a per-face picker
   detectFaces: async (jpeg: Blob): Promise<{ bbox: number[]; score?: number }[]> => {
-    const r = await fetch('/api/generate/detect', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg });
+    const headers: Record<string, string> = { 'Content-Type': 'image/jpeg' };
+    const r = await fetch('/api/generate/detect', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `detectFaces: ${r.status} ${r.statusText}`);
     return (await r.json()).faces;
   },
@@ -465,11 +470,10 @@ export const generateApi = {
   editFrameMulti: async (
     jpeg: Blob,
     faceEdits: Array<{ bbox: number[]; expression?: string; aus?: Record<string, number> | null;
-                       blendshapes?: Record<string, number> | null; strength: number; mouth_mode: string }>,
+                       blendshapes?: Record<string, number> | null; strength: number }>,
   ): Promise<Blob> => {
-    const r = await fetch('/api/generate/frame-multi', {
-      method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Face-Edits': JSON.stringify(faceEdits) }, body: jpeg,
-    });
+    const headers: Record<string, string> = { 'Content-Type': 'image/jpeg', 'X-Face-Edits': JSON.stringify(faceEdits) };
+    const r = await fetch('/api/generate/frame-multi', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `editFrameMulti: ${r.status} ${r.statusText}`);
     return r.blob();
   },
@@ -501,14 +505,13 @@ export const generateApi = {
   // animate a neutral reference image: ramp 0->strength->0 -> mp4
   animate: async (
     jpeg: Blob,
-    ctrl: { expression: string; strength: number; mouthMode: string; aus?: Record<string, number> | null;
+    ctrl: { expression: string; strength: number; aus?: Record<string, number> | null;
             blendshapes?: Record<string, number> | null },
     opts: { frames: number; fps: number } = { frames: 20, fps: 12 },
   ): Promise<Blob> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg',
       'X-Strength': String(ctrl.strength),
-      'X-Mouth-Mode': ctrl.mouthMode,
       'X-Frames': String(opts.frames),
       'X-FPS': String(opts.fps),
     };
