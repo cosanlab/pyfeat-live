@@ -10,15 +10,15 @@ def _jpeg(arr):
     buf = io.BytesIO(); Image.fromarray(arr, "RGB").save(buf, format="JPEG", quality=90)
     return buf.getvalue()
 
-class _StubEditor:
-    def edit_frame(self, rgb, *, expression, aus=None, strength, mouth_mode, blendshapes=None):
+class _StubSession:
+    def edit_image(self, rgb, *, expression, aus=None, strength, blendshapes=None):
         # echo a solid frame tinted by strength so the test can assert a real edit ran
         out = np.zeros_like(rgb); out[:] = int(min(255, strength * 255)); return out
 
 @pytest.fixture
 def client(monkeypatch):
     from backend.routers import generate as gen
-    monkeypatch.setattr(gen, "_get_editor", lambda app: _StubEditor())
+    monkeypatch.setattr(gen, "_get_lp_session", lambda app: _StubSession())
     app = create_app()
     with TestClient(app) as c:
         yield c
@@ -27,7 +27,7 @@ def test_generate_frame_returns_edited_jpeg(client):
     arr = np.full((120, 160, 3), 80, dtype=np.uint8)
     r = client.post("/api/generate/frame", content=_jpeg(arr),
                     headers={"Content-Type": "image/jpeg", "X-Strength": "0.5",
-                             "X-Expression": "smile", "X-Mouth-Mode": "inpaint_v6"})
+                             "X-Expression": "smile"})
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/jpeg")
     out = np.array(Image.open(io.BytesIO(r.content)).convert("RGB"))

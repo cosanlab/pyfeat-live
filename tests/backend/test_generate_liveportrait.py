@@ -1,5 +1,5 @@
 # tests/backend/test_generate_liveportrait.py
-"""X-Renderer: liveportrait routes live Generate frames to the LivePortrait session."""
+"""Generate frames are rendered by the LivePortrait session (the only renderer)."""
 import io
 import json
 
@@ -18,7 +18,7 @@ def _jpeg(arr):
 
 
 class _StubSession:
-    """Tints the frame so the test can tell which renderer produced it."""
+    """Tints the frame so the test can tell the session produced it."""
 
     def __init__(self, tint):
         self.tint, self.resets = tint, 0
@@ -26,7 +26,7 @@ class _StubSession:
     def reset(self):
         self.resets += 1
 
-    def edit(self, rgb, *, expression, aus=None, strength, mouth_mode, blendshapes=None):
+    def edit(self, rgb, *, expression, aus=None, strength, blendshapes=None):
         return np.full_like(rgb, self.tint)
 
     def edit_multi(self, rgb, edits_map, max_faces=4):
@@ -34,16 +34,15 @@ class _StubSession:
 
 
 @pytest.fixture
-def sessions(monkeypatch):
+def lp(monkeypatch):
     from backend.routers import generate as gen
-    mesh, lp = _StubSession(40), _StubSession(200)
-    monkeypatch.setattr(gen, "_get_live_session", lambda app: mesh)
+    lp = _StubSession(200)
     monkeypatch.setattr(gen, "_get_lp_session", lambda app: lp)
-    return mesh, lp
+    return lp
 
 
 @pytest.fixture
-def client(sessions):
+def client(lp):
     with TestClient(create_app()) as c:
         yield c
 
@@ -58,24 +57,17 @@ def _mean(r):
     return float(np.array(Image.open(io.BytesIO(r.content)).convert("RGB")).mean())
 
 
-def test_default_renderer_is_the_mesh_session(client):
-    r = _post(client)
-    assert r.status_code == 200
-    assert abs(_mean(r) - 40) < 10
-
-
-def test_liveportrait_header_selects_liveportrait_session(client, sessions):
-    r = _post(client, **{"X-Renderer": "liveportrait", "X-Live-Reset": "1"})
+def test_multi_face_live_frame_uses_the_session(client, lp):
+    r = _post(client, **{"X-Live-Reset": "1"})
     assert r.status_code == 200
     assert abs(_mean(r) - 200) < 10
     assert json.loads(r.headers["X-Faces"]) == [{"bbox": [1, 2, 3, 4], "slot": 0}]
-    mesh, lp = sessions
-    assert (mesh.resets, lp.resets) == (0, 1)
+    assert lp.resets == 1
 
 
-def test_single_face_live_path_also_switches(client):
+def test_single_face_live_frame_uses_the_session(client):
     r = client.post("/api/generate/frame", content=_jpeg(np.full((96, 128, 3), 90, np.uint8)),
-                    headers={"Content-Type": "image/jpeg", "X-Live": "1", "X-Renderer": "liveportrait"})
+                    headers={"Content-Type": "image/jpeg", "X-Live": "1"})
     assert r.status_code == 200
     assert abs(_mean(r) - 200) < 10
 
@@ -88,7 +80,7 @@ def test_unavailable_liveportrait_is_a_503_with_reason(monkeypatch):
 
     monkeypatch.setattr(gen, "_get_lp_session", boom)
     with TestClient(create_app()) as c:
-        r = _post(c, **{"X-Renderer": "liveportrait"})
+        r = _post(c)
     assert r.status_code == 503
     assert "LIVEPORTRAIT_REPO" in r.json()["detail"]
 
@@ -124,7 +116,7 @@ def test_pipelined_session_uses_submit_and_skips_the_generate_lock(monkeypatch):
     with TestClient(app) as c:
         # Hold the generate lock for the whole request: a pipelined frame must not wait on it.
         app.state.generate_lock = _HeldLock()
-        r = _post(c, **{"X-Renderer": "liveportrait", "X-Live-Reset": "1", "X-Max-Faces": "2"})
+        r = _post(c, **{"X-Live-Reset": "1", "X-Max-Faces": "2"})
         assert r.status_code == 200
         assert abs(_mean(r) - 200) < 10
         assert json.loads(r.headers["X-Faces"]) == [{"bbox": [5, 6, 7, 8], "slot": 2}]

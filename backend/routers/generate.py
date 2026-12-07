@@ -1,5 +1,6 @@
-"""Generate tab: live frame -> FaceEditor expression edit -> edited JPEG. Mirrors the Live
-frame pipeline (single-worker executor + lock) but bakes the edit server-side."""
+"""Generate tab: frame -> LivePortrait expression edit -> edited JPEG. Mirrors the Live
+frame pipeline (single-worker executor + lock) but bakes the edit server-side. FaceEditor is
+used only for Mesh mode's AU -> mesh model."""
 from __future__ import annotations
 
 import threading
@@ -45,17 +46,10 @@ def _encode_jpeg(out) -> bytes:
     return buf.getvalue()
 
 
-def _edit_sync(editor, img: Image.Image, expression, strength: float, mouth_mode: str, aus, blendshapes=None) -> bytes:
-    # blendshapes > aus > expression preset (blendshapes/aus drive an identity-preserving edit)
-    out = editor.edit_frame(np.asarray(img), expression=(None if (aus or blendshapes) else expression),
-                            aus=aus, strength=strength, mouth_mode=mouth_mode, blendshapes=blendshapes)
-    return _encode_jpeg(out)
-
-
-def _live_sync(session, img: Image.Image, expression, strength: float, mouth_mode: str, aus, blendshapes=None) -> bytes:
-    # stateful per-stream edit: EMA-smooths the mouth across frames to kill the live mouth jitter
+def _live_sync(session, img: Image.Image, expression, strength: float, aus, blendshapes=None) -> bytes:
+    # stateful single-face live edit (tracked crop)
     out = session.edit(np.asarray(img), expression=(None if (aus or blendshapes) else expression),
-                       aus=aus, strength=strength, mouth_mode=mouth_mode, blendshapes=blendshapes)
+                       aus=aus, strength=strength, blendshapes=blendshapes)
     return _encode_jpeg(out)
 
 
@@ -75,18 +69,9 @@ def _live_multi_sync(session, img: Image.Image, edits_map, max_faces):
     return _encode_jpeg(out), faces
 
 
-def _get_live_session(app):
-    sess = getattr(app.state, "generate_live", None)
-    if sess is None:
-        from pyfeat_generator import LiveEditSession
-        sess = LiveEditSession(_get_editor(app))
-        app.state.generate_live = sess
-    return sess
-
-
 def _get_lp_session(app):
-    """Lazy singleton LivePortraitSession (experimental renderer). Independent of FaceEditor:
-    it shares no renderer weights and builds its own RetinaFace on first use."""
+    """Lazy singleton LivePortraitSession: the renderer for every image edit in this tab. It
+    builds its own RetinaFace on first use."""
     sess = getattr(app.state, "generate_liveportrait", None)
     if sess is None:
         from pyfeat_generator.liveportrait import LivePortraitSession
@@ -114,23 +99,14 @@ async def _lp_session_async(app):
         raise HTTPException(503, f"LivePortrait renderer unavailable: {exc}") from exc
 
 
-def _use_liveportrait(request: Request) -> bool:
-    return request.headers.get("X-Renderer", "").lower() == "liveportrait"
-
-
 async def _editor_async(app):
-    """Get-or-build the FaceEditor OFF the event loop. The first build imports
+    """Get-or-build the FaceEditor (Mesh mode's AU -> mesh model only; images are rendered by
+    LivePortrait) OFF the event loop. The first build imports
     torch and loads the detector/generator models — seconds of work that must
     not run on the asyncio loop (it would freeze live detection, health, and
     every other route on first Generate use). The single-worker executor
     serializes builds, so there's no double-construction."""
     return await asyncio.get_running_loop().run_in_executor(_EXECUTOR, _get_editor, app)
-
-
-async def _live_session_async(app):
-    """Build the LiveEditSession (and its FaceEditor) off the event loop — same
-    rationale as _editor_async."""
-    return await asyncio.get_running_loop().run_in_executor(_EXECUTOR, _get_live_session, app)
 
 
 def _mesh_vertices(editor, aus, expression: str | None, strength: float, blendshapes=None):
@@ -220,42 +196,32 @@ async def generate_frame(request: Request) -> Response:
         raise HTTPException(400, f"could not decode image: {exc}") from exc
     expression, strength, aus, blendshapes = _parse_controls(request)
     expression = expression or "smile"                       # /frame defaults to the smile preset
-    mouth_mode = request.headers.get("X-Mouth-Mode", "inpaint_v6")
     loop = asyncio.get_running_loop()
-    lp = _use_liveportrait(request)                          # experimental: render with LivePortrait
-    if lp and request.headers.get("X-Live") and request.headers.get("X-Live-Multi"):
-        session = await _lp_session_async(request.app)
-        if getattr(session, "pipelined", False):
-            # Pipelined renderer: several frames are in flight at once, so this path takes neither
-            # the generate lock nor the GPU worker (its stages run in their own processes). Frames
-            # are queued in arrival order; each request resolves when its own frame comes out.
-            if request.headers.get("X-Live-Reset"):
-                session.reset()
-            edits_map, max_faces = _parse_live_multi(request)
-            out, faces = await asyncio.wrap_future(session.submit(np.asarray(img), edits_map, max_faces=max_faces))
-            jpeg = await loop.run_in_executor(None, _encode_jpeg, out)
-            return Response(content=jpeg, media_type="image/jpeg",
-                            headers={"X-Faces": json.dumps(faces), "Access-Control-Expose-Headers": "X-Faces"})
+    session = await _lp_session_async(request.app)
+    live, multi = request.headers.get("X-Live"), request.headers.get("X-Live-Multi")
+    if live and multi and getattr(session, "pipelined", False):
+        # Pipelined renderer: several frames are in flight at once, so this path takes neither
+        # the generate lock nor the GPU worker (its stages run in their own processes). Frames
+        # are queued in arrival order; each request resolves when its own frame comes out.
+        if request.headers.get("X-Live-Reset"):
+            session.reset()
+        edits_map, max_faces = _parse_live_multi(request)
+        out, faces = await asyncio.wrap_future(session.submit(np.asarray(img), edits_map, max_faces=max_faces))
+        jpeg = await loop.run_in_executor(None, _encode_jpeg, out)
+        return Response(content=jpeg, media_type="image/jpeg",
+                        headers={"X-Faces": json.dumps(faces), "Access-Control-Expose-Headers": "X-Faces"})
     async with request.app.state.generate_lock:
-        if request.headers.get("X-Live") and request.headers.get("X-Live-Multi"):   # per-identity live (IOU-tracked)
-            session = await (_lp_session_async(request.app) if lp else _live_session_async(request.app))
-            if request.headers.get("X-Live-Reset"):
-                session.reset()
+        if live and request.headers.get("X-Live-Reset"):
+            session.reset()
+        if live and multi:                                   # per-identity live (IOU-tracked)
             edits_map, max_faces = _parse_live_multi(request)
             jpeg, faces = await loop.run_in_executor(_EXECUTOR, _live_multi_sync, session, img, edits_map, max_faces)
             return Response(content=jpeg, media_type="image/jpeg",
                             headers={"X-Faces": json.dumps(faces), "Access-Control-Expose-Headers": "X-Faces"})
-        if request.headers.get("X-Live"):                    # live webcam frame -> stateful, mouth-stabilized (single)
-            session = await (_lp_session_async(request.app) if lp else _live_session_async(request.app))
-            if request.headers.get("X-Live-Reset"):
-                session.reset()
-            jpeg = await loop.run_in_executor(_EXECUTOR, _live_sync, session, img, expression, strength, mouth_mode, aus, blendshapes)
-        elif lp:                                             # still image, LivePortrait renderer -> stateless
-            session = await _lp_session_async(request.app)
-            jpeg = await loop.run_in_executor(_EXECUTOR, _lp_still_sync, session, img, expression, strength, aus, blendshapes)
+        if live:                                             # live webcam frame, single tracked face
+            jpeg = await loop.run_in_executor(_EXECUTOR, _live_sync, session, img, expression, strength, aus, blendshapes)
         else:                                                # still image -> stateless
-            editor = await _editor_async(request.app)
-            jpeg = await loop.run_in_executor(_EXECUTOR, _edit_sync, editor, img, expression, strength, mouth_mode, aus, blendshapes)
+            jpeg = await loop.run_in_executor(_EXECUTOR, _lp_still_sync, session, img, expression, strength, aus, blendshapes)
     return Response(content=jpeg, media_type="image/jpeg")
 
 
@@ -278,21 +244,16 @@ async def generate_detect(request: Request) -> dict:
     except ValueError:
         min_score = 0.9
     loop = asyncio.get_running_loop()
-    editor = await (_lp_session_async(request.app) if _use_liveportrait(request) else _editor_async(request.app))
+    session = await _lp_session_async(request.app)
     async with request.app.state.generate_lock:
-        boxes = await loop.run_in_executor(_EXECUTOR, lambda: editor.detect_faces(np.asarray(img), min_score=min_score))
+        boxes = await loop.run_in_executor(_EXECUTOR, lambda: session.detect_faces(np.asarray(img), min_score=min_score))
     return {"faces": boxes}
-
-
-def _edit_faces_sync(editor, img: Image.Image, face_edits) -> bytes:
-    out = editor.edit_frame_faces(np.asarray(img), face_edits)
-    return _encode_jpeg(out)
 
 
 @router.post("/frame-multi")
 async def generate_frame_multi(request: Request) -> Response:
     """Edit each face with its OWN params (selective multi-person edit). The image is the body;
-    X-Face-Edits is a JSON list of {bbox, expression, aus, blendshapes, strength, mouth_mode}."""
+    X-Face-Edits is a JSON list of {bbox, expression, aus, blendshapes, strength}."""
     body = await request.body()
     if not body:
         raise HTTPException(400, "empty body")
@@ -306,16 +267,12 @@ async def generate_frame_multi(request: Request) -> Response:
         raise HTTPException(400, f"bad X-Face-Edits header: {exc}") from exc
     loop = asyncio.get_running_loop()
     async with request.app.state.generate_lock:
-        if _use_liveportrait(request):
-            session = await _lp_session_async(request.app)
-            jpeg = await loop.run_in_executor(_EXECUTOR, _lp_faces_sync, session, img, face_edits)
-        else:
-            editor = await _editor_async(request.app)
-            jpeg = await loop.run_in_executor(_EXECUTOR, _edit_faces_sync, editor, img, face_edits)
+        session = await _lp_session_async(request.app)
+        jpeg = await loop.run_in_executor(_EXECUTOR, _lp_faces_sync, session, img, face_edits)
     return Response(content=jpeg, media_type="image/jpeg")
 
 
-def _animate_sync(editor, img, expression, aus, strength, mouth_mode, frames, fps, blendshapes=None) -> bytes:
+def _animate_sync(session, img, expression, aus, strength, frames, fps, blendshapes=None) -> bytes:
     """Animate a neutral reference: ramp the edit 0 -> strength -> 0 over `frames`, encode mp4 (PyAV)."""
     import math
     import av
@@ -328,11 +285,7 @@ def _animate_sync(editor, img, expression, aus, strength, mouth_mode, frames, fp
     stream.width, stream.height, stream.pix_fmt = W, H, "yuv420p"
     ramp = [strength * math.sin(math.pi * (i / (frames - 1) if frames > 1 else 1.0)) for i in range(frames)]   # onset + offset (loops seamlessly)
     expr = None if (aus or blendshapes) else expression
-    if hasattr(editor, "animate"):                                            # LivePortraitSession: faces detected once
-        rendered = editor.animate(arr, ramp, expression=expr, aus=aus, blendshapes=blendshapes)
-    else:
-        rendered = (editor.edit_frame(arr, expression=expr, aus=aus, strength=float(s), mouth_mode=mouth_mode,
-                                      blendshapes=blendshapes) for s in ramp)
+    rendered = session.animate(arr, ramp, expression=expr, aus=aus, blendshapes=blendshapes)   # faces detected once
     for f in rendered:
         for p in stream.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(f), format="rgb24")):
             container.mux(p)
@@ -353,7 +306,6 @@ async def generate_animate(request: Request) -> Response:
         raise HTTPException(400, f"could not decode image: {exc}") from exc
     expression, strength, aus, blendshapes = _parse_controls(request)
     expression = expression or "smile"
-    mouth_mode = request.headers.get("X-Mouth-Mode", "inpaint_v6")
     try:
         frames = max(2, min(60, int(request.headers.get("X-Frames", "20"))))
     except ValueError:
@@ -363,8 +315,8 @@ async def generate_animate(request: Request) -> Response:
     except ValueError:
         fps = 12
     loop = asyncio.get_running_loop()
-    editor = await (_lp_session_async(request.app) if _use_liveportrait(request) else _editor_async(request.app))
+    session = await _lp_session_async(request.app)
     async with request.app.state.generate_lock:
-        mp4 = await loop.run_in_executor(_EXECUTOR, _animate_sync, editor, img, expression, aus,
-                                         strength, mouth_mode, frames, fps, blendshapes)
+        mp4 = await loop.run_in_executor(_EXECUTOR, _animate_sync, session, img, expression, aus,
+                                         strength, frames, fps, blendshapes)
     return Response(content=mp4, media_type="video/mp4")

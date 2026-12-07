@@ -47,7 +47,7 @@
   let dragOver = $state(false);
   // ---- per-face (selective multi-person) editing — image mode ----
   type FaceEdit = { ctrlMode: 'preset' | 'aus' | 'blendshapes'; expression: string;
-                    aus: Record<string, number>; bs: Record<string, number>; strength: number; mouthMode: string };
+                    aus: Record<string, number>; bs: Record<string, number>; strength: number };
   let faceBoxes = $state<number[][]>([]);   // detected bboxes [x1,y1,x2,y2] in source-natural coords
   let faceEdits: FaceEdit[] = [];           // parallel per-face edit state (plain; controls mirror the selected one)
   let selFace = $state(0);                  // selected face index
@@ -73,7 +73,6 @@
   // ---- shared controls ----
   let expression = $state('happiness');
   let strength = $state(0.6);
-  let mouthMode = $state('inpaint_v6');
 
   // per-AU controls (the 8 AUs the generator/PLS actually lands)
   let ctrlMode = $state<'preset' | 'aus' | 'blendshapes'>('preset');
@@ -127,14 +126,12 @@
     ['Tongue', ['tongueOut']],
   ];
   const BS_ALL = BS_GROUPS.flatMap(([, ns]) => ns);
-  // LivePortrait renders Live, Image and the animation export; Mesh mode is geometry only.
-  const lpRenderer = $derived(experimental.generateLivePortrait ? ('liveportrait' as const) : undefined);
   // Shapes the LivePortrait blendshape map cannot drive (their training labels never fire, or the map has
-  // no row for them). Hidden while that renderer is active; the mesh/image renderer still shows them.
+  // no row for them). Hidden in Live and Image mode; Mesh mode is geometry only and still shows them.
   const LP_DEAD_BS = new Set(['cheekPuff', 'cheekSquintLeft', 'cheekSquintRight', 'noseSneerLeft', 'noseSneerRight',
                               'jawForward', 'jawLeft', 'jawRight', 'mouthClose', 'tongueOut']);
   const bsGroups = $derived(
-    mode !== 'mesh' && experimental.generateLivePortrait
+    mode !== 'mesh'
       ? BS_GROUPS.map(([g, ns]) => [g, ns.filter((n) => !LP_DEAD_BS.has(n))] as [string, string[]]).filter(([, ns]) => ns.length > 0)
       : BS_GROUPS);
   let bs = $state<Record<string, number>>(Object.fromEntries(BS_ALL.map((n) => [n, 0])));
@@ -228,12 +225,11 @@
 
   // The LivePortrait renderer is a multi-stage pipeline on the backend: it only reaches its
   // frame rate when a few frames are in flight at once (3 measured best: ~34 fps at ~85 ms
-  // latency; more only adds latency). Every other renderer handles one frame at a time.
+  // latency; more only adds latency).
   const LP_IN_FLIGHT = 3;
   type LoopShared = {
     fpsWin: number[];
     firstFrame: boolean;                        // reset the server-side live session at stream start
-    lastRenderer: 'liveportrait' | undefined;
     seq: number;                                // capture order
     drawn: number;                              // newest sequence number already on screen
     camFrame: number;                           // camera frames presented so far
@@ -265,10 +261,9 @@
     if (!captureCanvas) captureCanvas = document.createElement('canvas');
     const shared: LoopShared = {
       fpsWin: [], firstFrame: true, seq: 0, drawn: -1, camFrame: 0, captured: 0, waiters: [],
-      lastRenderer: experimental.generateLivePortrait ? 'liveportrait' : undefined,
     };
     watchCameraFrames(signal, shared);
-    // One worker per in-flight slot; surplus workers idle unless the pipelined renderer is on.
+    // One worker per in-flight slot.
     await Promise.all(Array.from({ length: LP_IN_FLIGHT }, (_, i) => runWorker(signal, shared, i)));
   }
 
@@ -276,7 +271,6 @@
     const cap = captureCanvas ?? (captureCanvas = document.createElement('canvas'));
     if (idx) await new Promise((r) => setTimeout(r, 11 * idx));   // stagger the first captures
     while (!signal.aborted && isStreaming && mode === 'live') {
-      if (idx >= (experimental.generateLivePortrait ? LP_IN_FLIGHT : 1)) { await new Promise((r) => setTimeout(r, 100)); continue; }
       if (!videoEl || videoEl.readyState < 2) { await new Promise((r) => setTimeout(r, 33)); continue; }
       if (shared.camFrame <= shared.captured) {          // no new camera frame yet -> park until one arrives
         await new Promise<void>((r) => shared.waiters.push(r));
@@ -310,12 +304,9 @@
           // live-multi renderer 500s on an edit with no expression/aus/blendshapes.
           if (p.aus || p.blendshapes || p.expression) editsMap[s] = p;
         }
-        // experimental: swap the renderer, and reset the server session when the choice changes mid-stream
-        const renderer = experimental.generateLivePortrait ? 'liveportrait' as const : undefined;
-        if (renderer !== shared.lastRenderer) { shared.firstFrame = true; shared.lastRenderer = renderer; }
         sentReset = shared.firstFrame;
         shared.firstFrame = false;                       // cleared at send time so only one in-flight frame resets
-        const res = await generateApi.editFrameLiveMulti(blob, { editsMap, maxFaces: MAX_LIVE_FACES, reset: sentReset, renderer });
+        const res = await generateApi.editFrameLiveMulti(blob, { editsMap, maxFaces: MAX_LIVE_FACES, reset: sentReset });
         if (seq < shared.drawn) continue;                // a newer frame is already shown -> drop this one
         apiError = null;
         editedBlob = res.blob;
@@ -374,10 +365,10 @@
   // ---- image mode ----
   // snapshot the live controls into a per-face edit, and load one back into the controls
   function snapshotControls(): FaceEdit {
-    return { ctrlMode, expression, aus: { ...aus }, bs: { ...bs }, strength, mouthMode };
+    return { ctrlMode, expression, aus: { ...aus }, bs: { ...bs }, strength };
   }
   function loadFaceEdit(fe: FaceEdit) {
-    ctrlMode = fe.ctrlMode; expression = fe.expression; strength = fe.strength; mouthMode = fe.mouthMode;
+    ctrlMode = fe.ctrlMode; expression = fe.expression; strength = fe.strength;
     for (const [k] of AU_LIST) aus[k] = fe.aus[k] ?? 0;
     for (const n of BS_ALL) bs[n] = fe.bs[n] ?? 0;
   }
@@ -416,16 +407,14 @@
       aus: fe.ctrlMode === 'preset' ? (EMOTION_PRESETS[fe.expression] ?? null)
          : fe.ctrlMode === 'aus' ? sparse(fe.aus, AU_LIST.map(([k]) => k)) : null,
       blendshapes: fe.ctrlMode === 'blendshapes' ? sparse(fe.bs, BS_ALL) : null,
-      strength: fe.strength, mouth_mode: fe.mouthMode,
+      strength: fe.strength,
     };
   }
-  // the box the EDIT actually covers: the square the chip crop uses (max side × 1.2, centred) —
-  // matches extract_face_square_pad_torch, so the drawn box reflects what gets edited (not the tight
-  // RetinaFace detection, which only spans eyes/nose).
+  // the box the EDIT actually covers: LivePortrait's crop square, 2.0 x the detection box shifted
+  // up 4% (LivePortraitSession crop_scale / crop_shift_y), so the drawn box reflects what gets edited.
   function editRegion(b: number[]): number[] {
-    // LivePortrait crops a looser square: 2.0 x the box, shifted up 4% (LivePortraitSession crop_scale / crop_shift_y).
-    const scale = lpRenderer ? 2.0 : 1.2;
-    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2 + (lpRenderer ? -0.04 * Math.max(b[2] - b[0], b[3] - b[1]) * scale : 0);
+    const scale = 2.0;
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2 - 0.04 * Math.max(b[2] - b[0], b[3] - b[1]) * scale;
     const half = (Math.max(b[2] - b[0], b[3] - b[1]) * scale) / 2;
     return [cx - half, cy - half, cx + half, cy + half];
   }
@@ -447,7 +436,7 @@
     srcBitmap?.close?.();
     srcBitmap = await createImageBitmap(f);
     try {                                          // detect faces for the per-face picker; each starts from current controls
-      const det = await generateApi.detectFaces(await srcJpeg(), lpRenderer);
+      const det = await generateApi.detectFaces(await srcJpeg());
       faceBoxes = det.map((d) => d.bbox);
       const base = snapshotControls();
       faceEdits = faceBoxes.map(() => ({ ...base, aus: { ...base.aus }, bs: { ...base.bs } }));
@@ -472,9 +461,9 @@
       let edited: Blob;
       if (faceBoxes.length) {                      // selective per-face edit (each face its own params)
         if (faceEdits[selFace]) faceEdits[selFace] = snapshotControls();
-        edited = await generateApi.editFrameMulti(jpeg, faceBoxes.map((b, i) => faceEditPayload(faceEdits[i], b)), lpRenderer);
+        edited = await generateApi.editFrameMulti(jpeg, faceBoxes.map((b, i) => faceEditPayload(faceEdits[i], b)));
       } else {                                     // no faces detected -> whole-frame edit
-        edited = await generateApi.editFrame(jpeg, { expression, strength, mouthMode, aus: activeAus(), blendshapes: activeBlendshapes(), renderer: lpRenderer });
+        edited = await generateApi.editFrame(jpeg, { expression, strength, aus: activeAus(), blendshapes: activeBlendshapes() });
       }
       if (editedUrl) URL.revokeObjectURL(editedUrl);
       editedUrl = URL.createObjectURL(edited);
@@ -494,7 +483,7 @@
       c.getContext('2d')!.drawImage(srcBitmap, 0, 0);
       const jpeg: Blob = await new Promise((res, rej) =>
         c.toBlob((b) => (b ? res(b) : rej(new Error('encode failed'))), 'image/jpeg', 0.92));
-      const mp4 = await generateApi.animate(jpeg, { expression, strength, mouthMode, aus: activeAus(), blendshapes: activeBlendshapes(), renderer: lpRenderer });
+      const mp4 = await generateApi.animate(jpeg, { expression, strength, aus: activeAus(), blendshapes: activeBlendshapes() });
       if (animUrl) URL.revokeObjectURL(animUrl);
       animUrl = URL.createObjectURL(mp4);
     } catch (e: any) { apiError = e.message; }
@@ -512,7 +501,7 @@
   let autoTimer: ReturnType<typeof setTimeout>;
   let lastSig = '';
   $effect(() => {
-    void mode; void ctrlMode; void expression; void strength; void mouthMode; void JSON.stringify(aus); void JSON.stringify(bs);
+    void mode; void ctrlMode; void expression; void strength; void JSON.stringify(aus); void JSON.stringify(bs);
     clearTimeout(autoTimer);
     autoTimer = setTimeout(autoUpdate, 180);
   });
@@ -524,7 +513,7 @@
       if (faceBoxes.length && faceEdits[selFace]) faceEdits[selFace] = snapshotControls();
       const sig = 'img|' + (faceBoxes.length
         ? JSON.stringify(faceEdits)
-        : expression + '|' + strength + '|' + mouthMode + '|' + JSON.stringify(activeAus()) + '|' + JSON.stringify(activeBlendshapes()));
+        : expression + '|' + strength + '|' + JSON.stringify(activeAus()) + '|' + JSON.stringify(activeBlendshapes()));
       if (sig === lastSig) return;
       lastSig = sig;
       clearAnim();                       // tweaking controls returns to the live still
@@ -792,20 +781,6 @@
             <button class="text-[10px] text-zinc-500 hover:text-zinc-300" onclick={() => (gaze = { yaw: 0, pitch: 0 })}>reset</button>
           </div>
           <GazePad yaw={gaze.yaw} pitch={gaze.pitch} onChange={(g) => (gaze = g)} />
-        </div>
-      {/if}
-      {#if mode !== 'mesh' && !experimental.generateLivePortrait}
-        <div>
-          <div class={fieldLabel}>Teeth</div>
-          <select bind:value={mouthMode} class={selectCls}>
-            <option value="real">real (your own teeth)</option>
-            <option value="inpaint_v6">inpaint_v6</option>
-            <option value="pbr">pbr</option>
-            <option value="proc">proc</option>
-          </select>
-          {#if mode === 'live' && mouthMode === 'real'}
-            <div class="text-[10px] text-zinc-500 mt-1 leading-snug">Open your mouth wide once to capture your teeth; it's reused for the rest of the stream.</div>
-          {/if}
         </div>
       {/if}
     </aside>

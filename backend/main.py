@@ -41,7 +41,7 @@ def create_app() -> FastAPI:
     @contextlib.asynccontextmanager
     async def _lifespan(app: FastAPI):
         yield
-        # The experimental LivePortrait renderer may own worker processes; stop them with the app.
+        # The LivePortrait renderer may own worker processes; stop them with the app.
         sess = getattr(app.state, "generate_liveportrait", None)
         if sess is not None and hasattr(sess, "close"):
             sess.close()

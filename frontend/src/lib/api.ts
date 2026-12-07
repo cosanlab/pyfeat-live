@@ -422,20 +422,18 @@ export const analyzeApi = {
 export const generateApi = {
   editFrame: async (
     jpeg: Blob,
-    ctrl: { expression: string; strength: number; mouthMode: string; aus?: Record<string, number> | null;
-            blendshapes?: Record<string, number> | null; live?: boolean; liveReset?: boolean; renderer?: 'liveportrait' },
+    ctrl: { expression: string; strength: number; aus?: Record<string, number> | null;
+            blendshapes?: Record<string, number> | null; live?: boolean; liveReset?: boolean },
   ): Promise<Blob> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg',
       'X-Expression': ctrl.expression,
       'X-Strength': String(ctrl.strength),
-      'X-Mouth-Mode': ctrl.mouthMode,
     };
     // per-AU / per-blendshape dict (overrides the preset server-side); only sent when non-empty
     if (ctrl.aus && Object.keys(ctrl.aus).length > 0) headers['X-AUs'] = JSON.stringify(ctrl.aus);
     if (ctrl.blendshapes && Object.keys(ctrl.blendshapes).length > 0) headers['X-Blendshapes'] = JSON.stringify(ctrl.blendshapes);
-    if (ctrl.live) { headers['X-Live'] = '1'; if (ctrl.liveReset) headers['X-Live-Reset'] = '1'; }   // stateful mouth-stabilized stream
-    if (ctrl.renderer) headers['X-Renderer'] = ctrl.renderer;
+    if (ctrl.live) { headers['X-Live'] = '1'; if (ctrl.liveReset) headers['X-Live-Reset'] = '1'; }   // stateful tracked stream
     const r = await fetch('/api/generate/frame', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `generateFrame: ${r.status} ${r.statusText}`);
     return r.blob();
@@ -443,14 +441,13 @@ export const generateApi = {
   // per-identity LIVE edit: IOU-tracked faces, each with its own edit; returns the edited frame + tracked slots
   editFrameLiveMulti: async (
     jpeg: Blob,
-    opts: { editsMap: Record<string, unknown>; maxFaces: number; reset?: boolean; renderer?: 'liveportrait' },
+    opts: { editsMap: Record<string, unknown>; maxFaces: number; reset?: boolean },
   ): Promise<{ blob: Blob; faces: { bbox: number[]; slot: number }[] }> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg', 'X-Live': '1', 'X-Live-Multi': '1',
       'X-Face-Edits-Map': JSON.stringify(opts.editsMap), 'X-Max-Faces': String(opts.maxFaces),
     };
     if (opts.reset) headers['X-Live-Reset'] = '1';
-    if (opts.renderer) headers['X-Renderer'] = opts.renderer;
     const r = await fetch('/api/generate/frame', { method: 'POST', headers, body: jpeg });
     if (!r.ok) {
       // surface the backend's reason (e.g. "LivePortrait renderer unavailable: ...") when it sends one
@@ -463,9 +460,8 @@ export const generateApi = {
     return { blob: await r.blob(), faces };
   },
   // detect every face (bboxes, left-to-right) so the UI can offer a per-face picker
-  detectFaces: async (jpeg: Blob, renderer?: 'liveportrait'): Promise<{ bbox: number[]; score?: number }[]> => {
+  detectFaces: async (jpeg: Blob): Promise<{ bbox: number[]; score?: number }[]> => {
     const headers: Record<string, string> = { 'Content-Type': 'image/jpeg' };
-    if (renderer) headers['X-Renderer'] = renderer;
     const r = await fetch('/api/generate/detect', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `detectFaces: ${r.status} ${r.statusText}`);
     return (await r.json()).faces;
@@ -474,11 +470,9 @@ export const generateApi = {
   editFrameMulti: async (
     jpeg: Blob,
     faceEdits: Array<{ bbox: number[]; expression?: string; aus?: Record<string, number> | null;
-                       blendshapes?: Record<string, number> | null; strength: number; mouth_mode: string }>,
-    renderer?: 'liveportrait',
+                       blendshapes?: Record<string, number> | null; strength: number }>,
   ): Promise<Blob> => {
     const headers: Record<string, string> = { 'Content-Type': 'image/jpeg', 'X-Face-Edits': JSON.stringify(faceEdits) };
-    if (renderer) headers['X-Renderer'] = renderer;
     const r = await fetch('/api/generate/frame-multi', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `editFrameMulti: ${r.status} ${r.statusText}`);
     return r.blob();
@@ -511,21 +505,19 @@ export const generateApi = {
   // animate a neutral reference image: ramp 0->strength->0 -> mp4
   animate: async (
     jpeg: Blob,
-    ctrl: { expression: string; strength: number; mouthMode: string; aus?: Record<string, number> | null;
-            blendshapes?: Record<string, number> | null; renderer?: 'liveportrait' },
+    ctrl: { expression: string; strength: number; aus?: Record<string, number> | null;
+            blendshapes?: Record<string, number> | null },
     opts: { frames: number; fps: number } = { frames: 20, fps: 12 },
   ): Promise<Blob> => {
     const headers: Record<string, string> = {
       'Content-Type': 'image/jpeg',
       'X-Strength': String(ctrl.strength),
-      'X-Mouth-Mode': ctrl.mouthMode,
       'X-Frames': String(opts.frames),
       'X-FPS': String(opts.fps),
     };
     if (ctrl.expression) headers['X-Expression'] = ctrl.expression;
     if (ctrl.aus && Object.keys(ctrl.aus).length > 0) headers['X-AUs'] = JSON.stringify(ctrl.aus);
     if (ctrl.blendshapes && Object.keys(ctrl.blendshapes).length > 0) headers['X-Blendshapes'] = JSON.stringify(ctrl.blendshapes);
-    if (ctrl.renderer) headers['X-Renderer'] = ctrl.renderer;
     const r = await fetch('/api/generate/animate', { method: 'POST', headers, body: jpeg });
     if (!r.ok) throw new ApiError(r.status, `generateAnimate: ${r.status} ${r.statusText}`);
     return r.blob();
