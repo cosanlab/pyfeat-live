@@ -95,8 +95,10 @@
     happiness: { AU06: 2.5, AU12: 3.0, AU25: 1.5 },           // Duchenne smile
     sadness:   { AU01: 2.0, AU04: 1.5, AU15: 2.5, AU17: 1.0 },
     surprise:  { AU01: 2.5, AU02: 2.5, AU05: 2.0, AU26: 2.5 },
-    fear:      { AU01: 2.0, AU02: 2.0, AU04: 1.5, AU05: 2.0, AU07: 1.5, AU20: 2.0, AU26: 1.5 },
-    anger:     { AU04: 2.5, AU05: 2.0, AU07: 2.0, AU17: 1.0, AU23: 2.0 },
+    // AU05 (lid raise) and AU07 (lid tighten) are opposite moves of the same eye keypoints in LivePortrait: asked
+    // for together they cancel on the lids and the remainder shifts gaze (~10 deg). Each preset keeps one of them.
+    fear:      { AU01: 2.0, AU02: 2.0, AU04: 1.5, AU05: 2.0, AU20: 2.0, AU26: 1.5 },
+    anger:     { AU04: 2.5, AU07: 2.0, AU17: 1.0, AU23: 2.0 },
     disgust:   { AU09: 3.0, AU10: 2.5, AU04: 1.5, AU15: 1.5 },
     pain:      { AU04: 2.0, AU06: 2.0, AU07: 2.0, AU09: 2.0, AU10: 2.0, AU43: 1.5 },
   };
