@@ -8,8 +8,8 @@ const STORAGE_KEY = 'pyfeat:experimental';
 // Single source of truth: adding a flag here makes it appear in the Settings
 // modal and available for gating elsewhere.
 export const FLAGS = [
-  { id: 'generateLive', label: 'Generate · Live mode', desc: 'Webcam → live edited video' },
-  { id: 'generateImage', label: 'Generate · Image mode', desc: 'Drop an image → edit' },
+  { id: 'generateLive', label: 'Generate · Live mode', desc: 'Webcam → live edited video (downloads ~860 MB of models)' },
+  { id: 'generateImage', label: 'Generate · Image mode', desc: 'Drop an image → edit (downloads ~860 MB of models)' },
   { id: 'studio', label: 'Studio', desc: 'Expressions → sound & visuals (live or replay)' },
 ] as const;
 

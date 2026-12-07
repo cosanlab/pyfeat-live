@@ -1,5 +1,7 @@
 <!-- frontend/src/routes/Generate.svelte -->
 <script lang="ts">
+  import LpModelsProgress from '../lib/components/LpModelsProgress.svelte';
+  import { ensureLpModels } from '../lib/lpModels.svelte';
   import { onDestroy, onMount } from 'svelte';
   import { generateApi } from '../lib/api';
   import MeshCanvas from '../lib/components/MeshCanvas.svelte';
@@ -181,6 +183,7 @@
     mode = m;
     if (m === 'mesh') loadMesh();      // load edges/neutral/target for the WebGL viewer
     if (m === 'live') refreshDevices(); // populate the camera-source picker
+    if (m !== 'mesh') void ensureLpModels();
   }
 
   // ---- live mode ----
@@ -634,6 +637,7 @@
     </div>
 
     <aside class="w-[220px] p-4 bg-zinc-900 border-l border-zinc-900 space-y-4 overflow-y-auto">
+      {#if mode !== 'mesh'}<LpModelsProgress />{/if}
       <div class={sectionLabel}>Source</div>
       {#if mode === 'live'}
         {#if cameraStore.devices.length > 0}

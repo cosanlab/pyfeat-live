@@ -90,10 +90,75 @@ def _get_lp_session(app):
     return sess
 
 
+# ---- LivePortrait model files: fetched only when the user turns a Generate image mode on ----
+_MODELS_LOCK = threading.Lock()
+_MODELS = {"state": "unknown", "done": 0, "total": 0, "error": None}
+
+
+def _models_status() -> dict:
+    """{'state': ready | missing | downloading | error | unavailable, 'done', 'total', 'error'}.
+    Never touches the network and never starts a download."""
+    with _MODELS_LOCK:
+        if _MODELS["state"] == "downloading":
+            return dict(_MODELS)
+        try:
+            from pyfeat_generator.liveportrait import assets
+            ready = assets.status()["ready"]
+        except Exception as exc:                             # pyfeat-generator too old / not installed
+            _MODELS.update(state="unavailable", error=str(exc))
+            return dict(_MODELS)
+        if ready:
+            _MODELS.update(state="ready", error=None)
+        elif _MODELS["state"] != "error":
+            _MODELS.update(state="missing")
+        return dict(_MODELS)
+
+
+def _download_models() -> None:
+    from pyfeat_generator.liveportrait import assets
+
+    def progress(done, total):
+        with _MODELS_LOCK:
+            _MODELS.update(done=int(done), total=int(total))
+
+    try:
+        assets.download(progress)
+        with _MODELS_LOCK:
+            _MODELS.update(state="ready", error=None)
+    except Exception as exc:                                 # offline, disk full, hub error
+        with _MODELS_LOCK:
+            _MODELS.update(state="error", error=str(exc))
+
+
+@router.get("/models")
+def generate_models() -> dict:
+    return _models_status()
+
+
+@router.post("/models/download")
+def generate_models_download() -> dict:
+    """Start downloading the LivePortrait model files (no-op if present or already downloading).
+    The frontend calls this when a Generate image mode is enabled in Settings."""
+    st = _models_status()
+    if st["state"] in ("missing", "error"):
+        with _MODELS_LOCK:
+            if _MODELS["state"] != "downloading":
+                _MODELS.update(state="downloading", done=0, total=0, error=None)
+                threading.Thread(target=_download_models, name="liveportrait-download", daemon=True).start()
+        st = _models_status()
+    return st
+
+
 async def _lp_session_async(app):
     """Build the LivePortraitSession off the event loop. The first build downloads the model
     files from Hugging Face (see pyfeat_generator.liveportrait.assets); if that fails, or
     pyfeat-generator is too old, the route answers 503 with the reason, not a 500."""
+    if getattr(app.state, "generate_liveportrait", None) is None:
+        st = _models_status()                                # a frame request never starts a download
+        if st["state"] in ("missing", "downloading", "error"):
+            raise HTTPException(503, "LivePortrait renderer unavailable: model files are "
+                                     + {"missing": "not downloaded", "downloading": "still downloading",
+                                        "error": f"not downloaded ({st['error']})"}[st["state"]])
     try:
         return await asyncio.get_running_loop().run_in_executor(_EXECUTOR, _get_lp_session, app)
     except (ImportError, RuntimeError) as exc:

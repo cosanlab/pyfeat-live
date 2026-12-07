@@ -132,3 +132,49 @@ class _HeldLock:
 
     async def __aexit__(self, *exc):
         return False
+
+
+def test_frame_request_never_starts_a_download(monkeypatch):
+    from backend.routers import generate as gen
+    built = []
+    monkeypatch.setattr(gen, "_get_lp_session", lambda app: built.append(1))
+    monkeypatch.setattr(gen, "_models_status", lambda: {"state": "missing", "done": 0, "total": 0, "error": None})
+    with TestClient(create_app()) as c:
+        r = _post(c)
+    assert r.status_code == 503
+    assert "not downloaded" in r.json()["detail"]
+    assert built == []
+
+
+def test_models_download_reports_progress(monkeypatch):
+    import sys
+    import threading
+    import types
+    from backend.routers import generate as gen
+    gate, present = threading.Event(), [False]
+
+    def download(progress):
+        progress(5, 10)
+        gate.wait(5)
+        present[0] = True
+
+    fake = types.SimpleNamespace(status=lambda: {"ready": present[0]}, download=download)
+    pkg = types.ModuleType("pyfeat_generator.liveportrait")
+    pkg.assets = fake
+    monkeypatch.setitem(sys.modules, "pyfeat_generator.liveportrait", pkg)
+    monkeypatch.setitem(sys.modules, "pyfeat_generator.liveportrait.assets", fake)
+    monkeypatch.setattr(gen, "_MODELS", {"state": "unknown", "done": 0, "total": 0, "error": None})
+    with TestClient(create_app()) as c:
+        assert c.get("/api/generate/models").json()["state"] == "missing"
+        assert c.post("/api/generate/models/download").json()["state"] == "downloading"
+        for _ in range(100):
+            st = c.get("/api/generate/models").json()
+            if st["total"]:
+                break
+        assert (st["state"], st["done"], st["total"]) == ("downloading", 5, 10)
+        gate.set()
+        for _ in range(200):
+            st = c.get("/api/generate/models").json()
+            if st["state"] == "ready":
+                break
+        assert st["state"] == "ready"

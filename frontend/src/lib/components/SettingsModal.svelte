@@ -2,6 +2,14 @@
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
   import { FLAGS, experimental, setFlag } from '../experimental.svelte';
+  import { ensureLpModels, lpModelsWanted } from '../lpModels.svelte';
+  import LpModelsProgress from './LpModelsProgress.svelte';
+
+  // Enabling a Generate image mode is what starts the LivePortrait model download.
+  function toggle(id: (typeof FLAGS)[number]['id'], on: boolean) {
+    setFlag(id, on);
+    if (on) void ensureLpModels();
+  }
 
   type Props = { onClose: () => void };
   let { onClose }: Props = $props();
@@ -43,7 +51,7 @@
               type="checkbox"
               class="mt-0.5 accent-green-500"
               checked={experimental[flag.id]}
-              onchange={(e) => setFlag(flag.id, (e.currentTarget as HTMLInputElement).checked)}
+              onchange={(e) => toggle(flag.id, (e.currentTarget as HTMLInputElement).checked)}
             />
             <span class="leading-snug">
               <span class="block text-[12px] text-zinc-200">{flag.label}</span>
@@ -52,6 +60,9 @@
           </label>
         {/each}
       </div>
+      {#if lpModelsWanted()}
+        <div class="pt-2"><LpModelsProgress /></div>
+      {/if}
     </div>
   </div>
 </div>
