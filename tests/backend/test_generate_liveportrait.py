@@ -76,13 +76,13 @@ def test_unavailable_liveportrait_is_a_503_with_reason(monkeypatch):
     from backend.routers import generate as gen
 
     def boom(app):
-        raise RuntimeError("LivePortraitSession needs LIVEPORTRAIT_REPO pointing at a LivePortrait checkout")
+        raise RuntimeError("could not download the LivePortrait weights from KlingTeam/LivePortrait: offline")
 
     monkeypatch.setattr(gen, "_get_lp_session", boom)
     with TestClient(create_app()) as c:
         r = _post(c)
     assert r.status_code == 503
-    assert "LIVEPORTRAIT_REPO" in r.json()["detail"]
+    assert "could not download the LivePortrait weights" in r.json()["detail"]
 
 
 class _PipelinedStub(_StubSession):

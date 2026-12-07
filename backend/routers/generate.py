@@ -91,8 +91,9 @@ def _get_lp_session(app):
 
 
 async def _lp_session_async(app):
-    """Build the LivePortraitSession off the event loop. Missing setup (the LIVEPORTRAIT_REPO /
-    LIVEPORTRAIT_WEIGHTS env vars, or an older pyfeat-generator) is a 503 with the reason, not a 500."""
+    """Build the LivePortraitSession off the event loop. The first build downloads the model
+    files from Hugging Face (see pyfeat_generator.liveportrait.assets); if that fails, or
+    pyfeat-generator is too old, the route answers 503 with the reason, not a 500."""
     try:
         return await asyncio.get_running_loop().run_in_executor(_EXECUTOR, _get_lp_session, app)
     except (ImportError, RuntimeError) as exc:
