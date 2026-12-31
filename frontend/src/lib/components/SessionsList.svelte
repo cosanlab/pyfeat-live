@@ -26,8 +26,9 @@
   }
 
   function detectorBadge(d: string | null): string {
+    if (d === 'Detectorv2') return 'v2';
+    if (d === 'Detectorv1' || d === 'Detector') return 'v1';
     if (d === 'MPDetector') return 'MP';
-    if (d === 'Detectorv1') return 'D';
     return '?';
   }
 
