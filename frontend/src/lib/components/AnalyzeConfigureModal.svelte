@@ -47,13 +47,6 @@
       emotion_model: ['resmasknet', 'svm', null],
       identity_model: ['arcface', 'arcface_r50', 'facenet', null],
     },
-    MPDetector: {
-      face_model: ['retinaface'],
-      landmark_model: ['mp_facemesh_v2'],
-      au_model: ['mp_blendshapes'],
-      emotion_model: ['resmasknet', 'svm', null],
-      identity_model: ['arcface', 'arcface_r50', 'facenet', null],
-    },
   } as const;
   const opts = $derived(MODEL_OPTIONS[pipeline.detector_type]);
 

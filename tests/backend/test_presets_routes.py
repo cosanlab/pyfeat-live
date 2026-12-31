@@ -40,7 +40,7 @@ def test_get_one_404(client, presets_file):
 def test_create(client, presets_file):
     r = client.post("/api/presets", json={
         "name": "My MP variant",
-        "detector_type": "MPDetector",
+        "detector_type": "Detectorv2",
         "face_model": "retinaface",
         "landmark_model": "mp_facemesh_v2",
         "au_model": "mp_blendshapes",
@@ -79,7 +79,7 @@ def test_patch_builtin_returns_409(client, presets_file):
 
 def test_delete(client, presets_file):
     r = client.post("/api/presets", json={
-        "name": "Throwaway", "detector_type": "MPDetector",
+        "name": "Throwaway", "detector_type": "Detectorv2",
         "face_model": "retinaface", "landmark_model": "mp_facemesh_v2",
         "au_model": "mp_blendshapes", "emotion_model": "resmasknet",
         "identity_model": "arcface",

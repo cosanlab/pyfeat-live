@@ -1,6 +1,6 @@
 """Detector instantiation, framework-neutral.
 
-Wraps py-feat's Detector and MPDetector with a single ``build_detector``
+Wraps py-feat's Detectorv1 and Detectorv2 with a single ``build_detector``
 entry point taking explicit kwargs. Caching is the caller's
 responsibility (the FastAPI backend holds a single instance in app
 state and rebuilds it on config change).
@@ -15,10 +15,9 @@ from dataclasses import dataclass
 from typing import Literal, Optional
 
 from feat import Detectorv1, Detectorv2
-from feat.MPDetector import MPDetector
 
 
-DetectorType = Literal["Detectorv1", "MPDetector", "Detectorv2"]
+DetectorType = Literal["Detectorv1", "Detectorv2"]
 Device = Literal["cpu", "mps", "cuda"]
 
 
@@ -27,7 +26,7 @@ class DetectorConfig:
     """All the knobs that determine a detector instance.
 
     The fields mirror py-feat's constructor kwargs; we re-validate them
-    at construction time so a bad combination (e.g. MPDetector with a
+    at construction time so a bad combination (e.g. Detectorv1 with a
     landmark_model it doesn't support) fails loudly rather than at
     first-frame time inside the WebSocket handler.
     """
@@ -38,15 +37,13 @@ class DetectorConfig:
     au_model: Optional[str] = "mp_blendshapes"
     emotion_model: Optional[str] = "resmasknet"
     identity_model: Optional[str] = "arcface"
-    # Only Detectorv1 accepts a gaze_model kwarg (L2CS). MPDetector
-    # derives gaze internally from MediaPipe iris landmarks; this field
-    # is ignored when detector_type == "MPDetector".
+    # Only Detectorv1 accepts a gaze_model kwarg (L2CS).
     gaze_model: Optional[str] = "l2cs"
     # Head-pose backend for the Detectorv1 only.
     # "pose_mlp" (default): retinaface + Pose-MLP (falls back to pnp_dlt).
     # "pnp_dlt": retinaface + PnP-DLT (forces MLP skip).
     # "img2pose": builds with face_model='img2pose' (pose comes from that model).
-    # Ignored for Detectorv2 / MPDetector.
+    # Ignored for Detectorv2.
     facepose_model: str = "pose_mlp"
     device: Device = "cpu"
 
@@ -68,22 +65,24 @@ def _construct_detector(config: DetectorConfig):
         )
 
     # The Face dropdown is authoritative: use config.face_model directly.
-    common_kwargs = dict(
+    if config.detector_type == "MPDetector":
+        raise ValueError(
+            "MPDetector was removed in py-feat 2.1.6; use Detectorv2, which "
+            "produces the same 478-point mesh, AUs, emotions, gaze and pose."
+        )
+
+    # Classic Detector: build, then optionally force facepose_method when
+    # using retinaface so pose_mlp / pnp_dlt is applied correctly.
+    # When face_model == 'img2pose', pose is native to that model — no override needed.
+    detector = Detectorv1(
         face_model=config.face_model,
         landmark_model=config.landmark_model,
         au_model=config.au_model,
         emotion_model=config.emotion_model,
         identity_model=config.identity_model,
+        gaze_model=config.gaze_model,
         device=config.device,
     )
-    if config.detector_type == "MPDetector":
-        # MPDetector doesn't take gaze_model; gaze comes from iris.
-        return MPDetector(**common_kwargs)
-
-    # Classic Detector: build, then optionally force facepose_method when
-    # using retinaface so pose_mlp / pnp_dlt is applied correctly.
-    # When face_model == 'img2pose', pose is native to that model — no override needed.
-    detector = Detectorv1(gaze_model=config.gaze_model, **common_kwargs)
     if config.face_model == "retinaface" and config.facepose_model in ("pose_mlp", "pnp_dlt"):
         detector.facepose_method = config.facepose_model
     return detector

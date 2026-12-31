@@ -276,7 +276,15 @@ def apply_identity_labels_to_fex(session_dir: Path) -> int:
     return len(df)
 
 
-def cluster_session(session_dir: Path, threshold: float = 0.8) -> dict:
+# py-feat 2.1.6 aligns faces before ArcFace, which separates people far better:
+# same-person similarity sits around 0.5+ and different people below 0.15, so
+# the old 0.8 default split one person into many clusters.
+DEFAULT_CLUSTER_THRESHOLD = 0.4
+
+
+def cluster_session(
+    session_dir: Path, threshold: float = DEFAULT_CLUSTER_THRESHOLD
+) -> dict:
     """Re-cluster a session's faces using ArcFace embeddings.
 
     Loads fex.csv, runs py-feat's compute_identities at the given

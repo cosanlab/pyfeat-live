@@ -11,7 +11,6 @@
   type Props = {
     toggles: OverlayToggles;
     config: LiveConfigure;
-    isMpDetector: boolean;
     isStreaming: boolean;
     isPaused: boolean;
     isRecording: boolean;
@@ -25,7 +24,7 @@
     onOpenSettings: () => void;
   };
   let {
-    toggles, config, isMpDetector,
+    toggles, config,
     isStreaming, isPaused, isRecording,
     onToggleChange,
     onStartStream, onPauseStream, onStopStream,

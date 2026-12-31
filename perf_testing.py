@@ -4,9 +4,8 @@
 # What this exercises:
 #   - The same forward()-based dispatch live mode now uses (single
 #     detect_faces + forward call per batch), at three batch sizes.
-#   - Both Detector and MPDetector, since they differ in landmark count
-#     (68 vs 478) and AU schema (FACS vs MediaPipe blendshapes) but
-#     share the detect_faces/forward interface.
+#   - Both Detectorv1 and Detectorv2, since they differ in landmark count
+#     (68 vs 478) but share the detect_faces/forward interface.
 #
 # How to use:
 #   - Run on the pre-upgrade pin to capture a baseline:
@@ -27,8 +26,7 @@
 #   - vectorised landmark writes in invert_padding_to_results: 5-10%
 #     on post-processing.
 
-from feat import Detector, Detectorv2
-from feat.MPDetector import MPDetector
+from feat import Detectorv1, Detectorv2
 from feat.utils.image_operations import convert_image_to_tensor
 from feat.utils.io import get_test_data_path
 import torch
@@ -90,15 +88,10 @@ def profile_case(name, detector, batch_n, n_iters=20):
 
 
 def main():
-    print("Profiling Detector (img2pose, mobilefacenet, xgb, resmasknet)...")
-    detector = Detector()
+    print("Profiling Detectorv1 (img2pose, mobilefacenet, xgb, resmasknet)...")
+    detector = Detectorv1()
     for batch_n in (1, 2, 4):
         profile_case(f"detector_b{batch_n}", detector, batch_n)
-
-    print("Profiling MPDetector (retinaface, mp_facemesh_v2, mp_blendshapes)...")
-    mp = MPDetector()
-    for batch_n in (1, 2, 4):
-        profile_case(f"mpdetector_b{batch_n}", mp, batch_n)
 
     print("Profiling Detectorv2 (built-in multitask, 478 landmarks)...")
     dv2 = Detectorv2(device="cpu")
