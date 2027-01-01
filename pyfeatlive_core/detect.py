@@ -2,8 +2,8 @@
 
 Provides ``detect_pil_images`` — a single function that takes a list of
 PIL images and a py-feat detector instance, runs the full detection
-pipeline (face detection, landmark/AU/emotion forward pass, MPDetector
-pose backfill), and returns a populated Fex.
+pipeline (face detection, landmark/AU/emotion forward pass), and returns
+a populated Fex.
 
 Framework-neutral so it can be called from the FastAPI backend,
 notebooks, or CLI scripts.
@@ -30,7 +30,6 @@ import torch
 # lock is uncontended in the common single-detection case).
 _GPU_LOCK = threading.Lock()
 from feat import Detectorv2, Fex
-from feat.MPDetector import MPDetector
 from feat.multitask import AU_COLUMNS_V2, EMOTION_COLUMNS_V2
 from feat.pretrained import AU_LANDMARK_MAP
 from feat.utils import (
@@ -40,7 +39,6 @@ from feat.utils import (
     FEAT_GAZE_COLUMNS,
     FEAT_IDENTITY_COLUMNS,
     MP_BLENDSHAPE_NAMES,
-    MP_LANDMARK_COLUMNS,
     openface_2d_landmark_columns,
 )
 from feat.utils.image_operations import convert_image_to_tensor
@@ -59,7 +57,7 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------
 # Per-detector Fex column metadata.
 #
-# py-feat's Detector.detect() and MPDetector.detect() each hardcode
+# py-feat's Detectorv1.detect() and Detectorv2.detect() each hardcode
 # these constants when wrapping forward()'s DataFrame in a Fex. We
 # mirror that here so the Fex produced by our batched path carries the
 # right column annotations regardless of detector type.
@@ -70,22 +68,6 @@ _FEX_KWARGS_DETECTOR = dict(
     facebox_columns=FEAT_FACEBOX_COLUMNS,
     landmark_columns=openface_2d_landmark_columns,
     facepose_columns=FEAT_FACEPOSE_COLUMNS_6D,
-    identity_columns=FEAT_IDENTITY_COLUMNS[1:],
-    detector="Feat",
-)
-_FEX_KWARGS_MPDETECTOR = dict(
-    # MPDetector.detect() in v0.7 sets au_columns to FACS even though
-    # the underlying data columns are MediaPipe blendshape names. We
-    # match that wrapping here so the Fex schema produced by our
-    # batched live-mode path is byte-for-byte compatible with the
-    # analyze-page path (detector.detect(data_type=...)), keeping the
-    # CSVs view.py reads round-trippable across both flows.
-    au_columns=AU_LANDMARK_MAP["Feat"],
-    emotion_columns=FEAT_EMOTION_COLUMNS,
-    facebox_columns=FEAT_FACEBOX_COLUMNS,
-    landmark_columns=MP_LANDMARK_COLUMNS,
-    facepose_columns=FEAT_FACEPOSE_COLUMNS_6D,
-    gaze_columns=FEAT_GAZE_COLUMNS,
     identity_columns=FEAT_IDENTITY_COLUMNS[1:],
     detector="Feat",
 )
@@ -117,8 +99,8 @@ _FEX_KWARGS_DETECTORV2 = dict(
 def _fex_wrap_kwargs(detector) -> dict:
     """Pick the Fex column-metadata kwargs appropriate for this detector."""
     if isinstance(detector, Detectorv2):
-        # Detectorv2.info carries a different key set than classic
-        # Detector/MPDetector (no landmark_model/au_model/emotion_model).
+        # Detectorv2.info carries a different key set than Detectorv1
+        # (no landmark_model/au_model/emotion_model).
         # Use .get() so a missing key yields None rather than KeyError,
         # matching detector_v2.py's own Fex construction.
         info = detector.info
@@ -128,13 +110,8 @@ def _fex_wrap_kwargs(detector) -> dict:
             "identity_model": info.get("identity_model"),
             "facepose_model": info.get("facepose_model"),
         }
-    base = (
-        _FEX_KWARGS_MPDETECTOR
-        if isinstance(detector, MPDetector)
-        else _FEX_KWARGS_DETECTOR
-    )
     return {
-        **base,
+        **_FEX_KWARGS_DETECTOR,
         "face_model": detector.info["face_model"],
         "landmark_model": detector.info["landmark_model"],
         "au_model": detector.info["au_model"],
@@ -150,27 +127,13 @@ def detect_pil_images(
     frame_offset: int = 0,
 ) -> Fex:
     """Run py-feat detection on a batch of PIL images, returning a fully
-    populated Fex (including MPDetector pose backfill).
+    populated Fex.
 
     Bypasses ``detector.detect()`` (which requires file paths) and instead
-    calls ``detector.detect_faces()`` + ``detector.forward()`` directly,
-    then applies the MPDetector-specific post-processing step that
-    ``detect()`` would otherwise handle:
-
-    - **Pose backfill** (MPDetector only): ``forward()`` leaves
-      Pitch/Roll/Yaw + X/Y/Z as NaN because pytorch inference_mode
-      forbids the backprop needed for the differentiable PnP solver.
-      We call ``estimate_face_pose_from_mesh`` after the fact, exactly
-      as MPDetector.detect() does — operating on the assembled Fex (not
-      the raw forward() DataFrame) because v0.7's
-      ``convert_landmarks_3d`` reads ``fex.landmarks``, a Fex property.
-
-    py-feat v0.7's MPDetector now emits the 20 FACS AU columns natively
-    (internal blendshape→AU PLS), so no hand-rolled blendshape→AU mapping
-    is applied here anymore.
+    calls ``detector.detect_faces()`` + ``detector.forward()`` directly.
 
     Args:
-        detector: a ``feat.Detector`` or ``feat.MPDetector`` instance.
+        detector: a ``feat.Detectorv1`` or ``feat.Detectorv2`` instance.
         frames: list of PIL RGB images to process as a single batch.
         frame_offset: starting index for the ``frame`` column. Pass the
             running frame counter from the caller so accumulated Fex rows
@@ -243,10 +206,7 @@ def detect_pil_images(
             df = detector.forward(faces_data, batch_data)
             _tick("forward")
         except (ValueError, RuntimeError) as exc:
-            # py-feat 0.7 has known shape-mismatch bugs in MPDetector.forward
-            # when certain (au/emotion) model combos are paired with the MP
-            # 478-point mesh — e.g. resmasknet + MP triggers a HOG-extraction
-            # landmark shape error. Don't kill the whole frame loop; return
+            # Don't kill the whole frame loop on a forward() failure; return
             # an empty Fex so the client sees "0 faces" instead of HTTP 500.
             import logging
             logging.getLogger(__name__).warning(
@@ -266,7 +226,7 @@ def detect_pil_images(
 
 def _finalize_fex(detector, df, faces_data, frame_offset: int) -> Fex:
     """Shared post-forward tail: frame/input tags, v2 emotion rename, Fex
-    wrap, MPDetector pose backfill, FaceScore filter. Returns the final Fex.
+    wrap, FaceScore filter. Returns the final Fex.
 
     Extracted from detect_pil_images so the tracked path reuses identical
     wrapping. Behavior-identical to the inline version (drops only the
@@ -288,26 +248,6 @@ def _finalize_fex(detector, df, faces_data, frame_offset: int) -> Fex:
 
     if isinstance(detector, Detectorv2) and len(fex) > 0:
         _overwrite_v2_yaw_from_mesh(fex)
-
-    if isinstance(detector, MPDetector) and len(fex) > 0:
-        try:
-            from feat.MPDetector import convert_landmarks_3d
-            from feat.utils.face_pose import (
-                estimate_face_pose_from_mesh,
-                rotation_matrix_to_euler_angles,
-            )
-            landmarks_3d = convert_landmarks_3d(fex)
-            R, t = estimate_face_pose_from_mesh(
-                landmarks_3d, return_euler_angles=False
-            )
-            euler = rotation_matrix_to_euler_angles(R)
-            fex.loc[:, FEAT_FACEPOSE_COLUMNS_6D] = (
-                torch.cat((euler, t), dim=1).cpu().numpy()
-            )
-        except Exception as e:
-            logger.warning(
-                "MPDetector pose backfill failed (%s); pose columns left NaN", e,
-            )
 
     if "FaceScore" in fex.columns and len(fex) > 0:
         fex = fex[fex["FaceScore"] > 0].reset_index(drop=True)

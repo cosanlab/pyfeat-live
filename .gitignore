@@ -68,6 +68,8 @@ py-feat/
 detections/
 recordings/
 *.csv
+# Test fixtures are tracked: without them the session_io tests fail in a clean checkout.
+!tests/**/fixtures/**/*.csv
 environment.yml
 
 # Local recording sessions land in ~/Documents by default, but if a

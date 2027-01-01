@@ -91,7 +91,7 @@ export interface ModelCategory {
 
 /**
  * Full capabilities map from GET /api/system/detector-capabilities.
- * Keys are detector class names ("Detectorv1", "Detectorv2", "MPDetector").
+ * Keys are detector class names ("Detectorv1", "Detectorv2").
  * Inner keys are category names (e.g. "face_model", "au_model", …).
  */
 export type DetectorCapabilities = Record<string, Record<string, ModelCategory>>;
@@ -120,17 +120,17 @@ export const systemApi = {
 
 // ---------------- live ----------------
 export interface LiveConfigure {
-  detector_type: 'Detectorv2' | 'MPDetector' | 'Detectorv1';
+  detector_type: 'Detectorv2' | 'Detectorv1';
   face_model: string;
   landmark_model: string;
   au_model: string | null;
   emotion_model: string | null;
   identity_model: string | null;
-  // Only Detectorv1 honors gaze_model. MPDetector derives gaze
-  // from iris landmarks unconditionally.
+  // Only Detectorv1 honors gaze_model. Detectorv2 derives gaze
+  // from its own multitask head.
   gaze_model: string | null;
   // Head-pose backend for the Detectorv1 only ("pose_mlp", "pnp_dlt",
-  // "img2pose"). Ignored for Detectorv2 / MPDetector.
+  // "img2pose"). Ignored for Detectorv2.
   facepose_model?: string;
   device: 'cpu' | 'mps' | 'cuda';
   // Optional overlay/render hints. The backend bakes overlays onto the

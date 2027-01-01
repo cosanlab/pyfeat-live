@@ -1,6 +1,6 @@
-"""End-to-end safety net for all THREE detectors.
+"""End-to-end safety net for both detectors.
 
-For each of Detectorv2, MPDetector and classic Detector this drives the
+For each of Detectorv2 and classic Detector this drives the
 FULL backend analyze pipeline on a real face image and verifies:
 
   - the analyze runner writes a session dir with a non-empty fex.csv,
@@ -41,11 +41,6 @@ _CASES = [
         "Detectorv2", "mp_facemesh_v2", "mp_blendshapes",
         "mp478", "mesh478_muscle", True, True,
         id="Detectorv2",
-    ),
-    pytest.param(
-        "MPDetector", "mp_facemesh_v2", "mp_blendshapes",
-        "mp478", "mesh478_muscle", False, True,
-        id="MPDetector",
     ),
     pytest.param(
         "Detector", "mobilefacenet", "xgb",

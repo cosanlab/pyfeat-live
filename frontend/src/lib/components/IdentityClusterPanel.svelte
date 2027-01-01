@@ -33,7 +33,8 @@
     onClusterChange, onMerge,
   }: Props = $props();
 
-  let threshold = $state(0.8);
+  // Matches DEFAULT_CLUSTER_THRESHOLD in pyfeatlive_core/identities.py.
+  let threshold = $state(0.4);
   let busy = $state(false);
   let error: string | null = $state(null);
   // Collapsed by default — auto-grouping is a secondary tool below the list.
@@ -256,8 +257,8 @@
         <input
           id="cluster-threshold"
           type="range"
-          min="0.4"
-          max="0.95"
+          min="0.2"
+          max="0.9"
           step="0.01"
           bind:value={threshold}
           class="w-full accent-green-400"

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from pyfeatlive_core.identities import (
+    DEFAULT_CLUSTER_THRESHOLD,
     Identity,
     IdentityAssignment,
     apply_identity_labels_to_fex,
@@ -245,7 +246,7 @@ def auto_init_identities(session_id: str) -> dict:
 
 
 class ClusterRequest(BaseModel):
-    threshold: float = 0.8
+    threshold: float = DEFAULT_CLUSTER_THRESHOLD
 
 
 @router.post("/api/sessions/{session_id}/identities/cluster")

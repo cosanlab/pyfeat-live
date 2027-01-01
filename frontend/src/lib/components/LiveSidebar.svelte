@@ -42,9 +42,6 @@
     if (config.detector_type === 'Detectorv2') {
       return [['face_model', 'Face'], ['identity_model', 'Identity']];
     }
-    if (config.detector_type === 'MPDetector') {
-      return [['face_model', 'Face'], ['au_model', 'Action units'], ['emotion_model', 'Emotion'], ['identity_model', 'Identity']];
-    }
     return CATEGORY_ORDER;
   });
 

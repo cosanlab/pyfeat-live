@@ -138,8 +138,7 @@ def detector_capabilities_route() -> dict:
 
         {
           "Detectorv1":    {"face_model": {"options": [...], "default": "..."}, ...},
-          "Detectorv2":  {...},
-          "MPDetector":  {...}
+          "Detectorv2":  {...}
         }
 
     Fetched once on app mount by the frontend to drive the model dropdowns;

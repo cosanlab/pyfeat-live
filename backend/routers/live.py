@@ -426,11 +426,11 @@ class ConfigureRequest(BaseModel):
     au_model: Optional[str] = "mp_blendshapes"
     emotion_model: Optional[str] = "resmasknet"
     identity_model: Optional[str] = "arcface"
-    # Only honored by Detectorv1. MPDetector emits gaze
+    # Only honored by Detectorv1. Detectorv2 emits gaze
     # unconditionally from iris landmarks.
     gaze_model: Optional[str] = "l2cs"
     # Head-pose backend for the Detectorv1 ("pose_mlp", "pnp_dlt",
-    # "img2pose"). Ignored for Detectorv2 / MPDetector.
+    # "img2pose"). Ignored for Detectorv2.
     facepose_model: Optional[str] = "pose_mlp"
     device: Literal["cpu", "mps", "cuda"] = "cpu"
     # Overlay/render hints — read by /api/live/frame on every uploaded

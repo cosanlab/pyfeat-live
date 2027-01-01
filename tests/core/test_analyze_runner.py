@@ -35,7 +35,7 @@ def test_run_single_image(detector, run_root):
         filename=fixture.name,
         file_path=fixture,
         pipeline=PipelineConfig(
-            detector_type="MPDetector",
+            detector_type="Detectorv2",
             face_model="retinaface", landmark_model="mp_facemesh_v2",
             au_model="mp_blendshapes",
             emotion_model=None, identity_model=None,
@@ -108,7 +108,7 @@ def test_recorder_closed_when_detection_errors(tmp_path, monkeypatch):
         filename=fixture.name,
         file_path=fixture,
         pipeline=PipelineConfig(
-            detector_type="MPDetector",
+            detector_type="Detectorv2",
             face_model="retinaface", landmark_model="mp_facemesh_v2",
             au_model="mp_blendshapes",
             emotion_model=None, identity_model=None,

@@ -3,10 +3,10 @@
 
 def test_configure_returns_active_config(client):
     body = {
-        "detector_type": "MPDetector",
+        "detector_type": "Detectorv1",
         "face_model": "retinaface",
-        "landmark_model": "mp_facemesh_v2",
-        "au_model": "mp_blendshapes",
+        "landmark_model": "mobilefacenet",
+        "au_model": "xgb",
         "emotion_model": None,
         "identity_model": None,
         "device": "cpu",
@@ -14,7 +14,7 @@ def test_configure_returns_active_config(client):
     r = client.post("/api/live/configure", json=body)
     assert r.status_code == 200
     data = r.json()
-    assert data["detector_type"] == "MPDetector"
+    assert data["detector_type"] == "Detectorv1"
     assert data["device"] == "cpu"
 
 
@@ -59,7 +59,7 @@ def test_configure_accepts_toggles(client):
     live = client.app.state.live
     assert live.toggles == {"rects": True, "gaze": False}
     assert live.landmark_style == "points"
-    # MPDetector wiring: this run used "Detectorv1", so flag stays False.
+    # This run used "Detectorv1" (dlib-68), so the mesh flag stays False.
     assert live.mp_landmarks is False
 
 

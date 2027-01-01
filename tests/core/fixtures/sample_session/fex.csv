@@ -1,0 +1,4 @@
+frame,face_idx,FaceRectX,FaceRectY,FaceRectWidth,FaceRectHeight,FaceScore,AU12
+0,0,100,100,50,50,0.9,0.5
+1,0,100,100,50,50,0.9,0.5
+2,0,100,100,50,50,0.9,0.5

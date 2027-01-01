@@ -27,7 +27,7 @@ def test_add_item(client, analyze_upload):
     img_bytes = Path("tests/core/fixtures/sample_image.jpg").read_bytes()
     files = {"file": ("img.jpg", img_bytes, "image/jpeg")}
     data = {
-        "pipeline": '{"detector_type":"MPDetector","face_model":"retinaface",'
+        "pipeline": '{"detector_type":"Detectorv2","face_model":"retinaface",'
                     '"landmark_model":"mp_facemesh_v2","au_model":"mp_blendshapes",'
                     '"emotion_model":null,"identity_model":null,'
                     '"preset_id":null,"preset_name":null}',
@@ -47,7 +47,7 @@ def test_delete_item(client, analyze_upload):
     img_bytes = Path("tests/core/fixtures/sample_image.jpg").read_bytes()
     files = {"file": ("img.jpg", img_bytes, "image/jpeg")}
     data = {
-        "pipeline": '{"detector_type":"MPDetector","face_model":"retinaface",'
+        "pipeline": '{"detector_type":"Detectorv2","face_model":"retinaface",'
                     '"landmark_model":"mp_facemesh_v2","au_model":"mp_blendshapes",'
                     '"emotion_model":null,"identity_model":null,'
                     '"preset_id":null,"preset_name":null}',
@@ -64,7 +64,7 @@ def test_patch_item(client, analyze_upload):
     img_bytes = Path("tests/core/fixtures/sample_image.jpg").read_bytes()
     files = {"file": ("img.jpg", img_bytes, "image/jpeg")}
     data = {
-        "pipeline": '{"detector_type":"MPDetector","face_model":"retinaface",'
+        "pipeline": '{"detector_type":"Detectorv2","face_model":"retinaface",'
                     '"landmark_model":"mp_facemesh_v2","au_model":"mp_blendshapes",'
                     '"emotion_model":null,"identity_model":null,'
                     '"preset_id":null,"preset_name":null}',
@@ -86,7 +86,7 @@ def test_run_processes_one_item(client, analyze_upload):
     img_bytes = Path("tests/core/fixtures/sample_image.jpg").read_bytes()
     files = {"file": ("img.jpg", img_bytes, "image/jpeg")}
     data = {
-        "pipeline": '{"detector_type":"MPDetector","face_model":"retinaface",'
+        "pipeline": '{"detector_type":"Detectorv2","face_model":"retinaface",'
                     '"landmark_model":"mp_facemesh_v2","au_model":"mp_blendshapes",'
                     '"emotion_model":null,"identity_model":null,'
                     '"preset_id":null,"preset_name":null}',
@@ -119,7 +119,7 @@ def test_add_by_path(client, analyze_upload, tmp_path):
     payload = {
         "path": str(src),
         "pipeline": {
-            "detector_type": "MPDetector", "face_model": "retinaface",
+            "detector_type": "Detectorv2", "face_model": "retinaface",
             "landmark_model": "mp_facemesh_v2", "au_model": "mp_blendshapes",
             "emotion_model": None, "identity_model": None,
             "preset_id": None, "preset_name": None,
@@ -141,7 +141,7 @@ def test_add_by_path_404_missing(client, analyze_upload):
     r = client.post("/api/analyze/queue/by-path", json={
         "path": "/nonexistent/file.mp4",
         "pipeline": {
-            "detector_type": "MPDetector", "face_model": "retinaface",
+            "detector_type": "Detectorv2", "face_model": "retinaface",
             "landmark_model": "mp_facemesh_v2", "au_model": "mp_blendshapes",
             "emotion_model": None, "identity_model": None,
             "preset_id": None, "preset_name": None,

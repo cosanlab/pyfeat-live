@@ -35,3 +35,18 @@ def test_version_mismatch_raises(tmp_path: Path):
     p.write_text('{"version": 999, "presets": []}')
     with pytest.raises(ValueError, match="version"):
         load_presets(p)
+
+
+def test_saved_mpdetector_preset_loads_as_detectorv2(tmp_path):
+    """py-feat 2.1.6 removed MPDetector; a preset saved with it must still run."""
+    import json
+
+    from pyfeatlive_core.presets import PRESETS_VERSION, load_presets
+
+    path = tmp_path / "presets.json"
+    path.write_text(json.dumps({
+        "version": PRESETS_VERSION,
+        "presets": [{"id": "old", "name": "Old MP", "detector_type": "MPDetector"}],
+    }))
+    (preset,) = load_presets(path)
+    assert preset.detector_type == "Detectorv2"

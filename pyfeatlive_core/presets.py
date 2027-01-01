@@ -42,6 +42,11 @@ class Preset:
     builtin: bool = False
 
 
+# py-feat 2.1.6 removed MPDetector. A preset saved with it runs on Detectorv2,
+# which produces the same outputs; its sub-model fields are ignored there.
+_REMOVED_DETECTOR_TYPES = {"MPDetector": "Detectorv2"}
+
+
 def _builtin_presets() -> list[Preset]:
     # v2-standard first: it's the default extraction preset.
     return [
@@ -78,7 +83,12 @@ def load_presets(path: Optional[Path] = None) -> list[Preset]:
             f"presets file version mismatch: got {data.get('version')!r}, "
             f"expected {PRESETS_VERSION}"
         )
-    return [Preset(**p) for p in data.get("presets", [])]
+    presets = [Preset(**p) for p in data.get("presets", [])]
+    for preset in presets:
+        preset.detector_type = _REMOVED_DETECTOR_TYPES.get(
+            preset.detector_type, preset.detector_type
+        )
+    return presets
 
 
 def save_presets(presets: list[Preset], path: Optional[Path] = None) -> None:

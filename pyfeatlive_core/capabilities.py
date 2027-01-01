@@ -71,6 +71,8 @@ _CAPS = {
         emotion_columns=list(DISPLAY_EMOTIONS),
         gaze_convention="multitask",
     ),
+    # py-feat 2.1.6 removed MPDetector, so it can no longer be built or run.
+    # The descriptor stays so sessions recorded with it still open in the Viewer.
     "MPDetector": DetectorCapabilities(
         kind="MPDetector",
         au_set=list(DISPLAY_AUS),
