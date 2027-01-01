@@ -22,7 +22,7 @@
 # `sys_platform != 'win32'`. It resolves by markers, not wheel tags, so no
 # MACOSX_DEPLOYMENT_TARGET is needed; CI dry-run-installs the result on macOS
 # and Windows runners (verify-runtime-lock.yml). See README.md here.)
-py-feat==2.1.6
+py-feat==2.1.7
 pyfeat-generator==0.1.2  # LivePortrait renderer (vendored code; weights/Core ML/maps download from HF on first use)
 # torch 2.15.0: the LivePortrait warp on MPS runs at about half speed on 2.12.1 (12.8 vs 25.7 fps, M5 Max).
 torch==2.15.0

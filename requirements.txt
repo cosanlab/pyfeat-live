@@ -1,4 +1,4 @@
-py-feat==2.1.6
+py-feat==2.1.7
 pyfeat-generator==0.1.2
 torchcodec==1.0.0  # py-feat 2.1.6 needs >=1.0; pinned to match the packaged runtime
 av==16.1.0
