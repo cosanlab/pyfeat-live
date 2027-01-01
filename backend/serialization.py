@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 
@@ -24,17 +25,12 @@ def _blendshape_region_cols() -> tuple:
     return blendshape_region_names()
 
 
-def _clean(v) -> float | None:
-    if v is None:
-        return None
-    try:
-        if pd.isna(v):
-            return None
-    except (TypeError, ValueError):
-        return None
-    if isinstance(v, (int, float)):
-        return float(v)
-    return None
+def _rows_as_floats(fex: pd.DataFrame, columns: list[str]) -> list[list]:
+    """Each row's values for ``columns`` as floats; missing or NaN is None."""
+    values = fex.reindex(columns=columns).to_numpy(dtype=float)
+    cleaned = values.astype(object)
+    cleaned[np.isnan(values)] = None
+    return cleaned.tolist()
 
 
 def serialize_faces(
@@ -45,7 +41,9 @@ def serialize_faces(
 
     n_landmarks = 478 if mp_landmarks else 68
 
-    cols = set(fex.columns)
+    # Iterating an Arrow-backed column index (pandas 3) is slow; do it once.
+    names = fex.columns.tolist()
+    cols = set(names)
 
     # For the mesh detectors (mp_landmarks=True) the full 478-point mesh may
     # live under different columns per detector:
@@ -66,7 +64,7 @@ def serialize_faces(
     has_gaze = all(c in cols for c in ("gaze_pitch", "gaze_yaw"))
     has_va = "valence" in cols and "arousal" in cols
     emotion_cols = [c for c in _EMOTION_COLS if c in cols]
-    au_cols = [c for c in fex.columns if c.startswith("AU")]
+    au_cols = [c for c in names if c.startswith("AU")]
     # Detectorv2 emits 52 ARKit blendshapes; serialise only the ones the mesh
     # overlay can draw (those with a region in py-feat's blendshape map).
     bs_cols = [c for c in _blendshape_region_cols() if c in cols]
@@ -76,41 +74,40 @@ def serialize_faces(
     else:
         face_idx_series = list(range(len(fex)))
 
+    groups = {
+        "rect": ["FaceRectX", "FaceRectY", "FaceRectWidth", "FaceRectHeight"] if has_rect else [],
+        "lm": [key for pair in landmark_keys for key in pair],
+        "pose": ["Pitch", "Roll", "Yaw"] if has_pose else [],
+        "gaze": ["gaze_pitch", "gaze_yaw"] if has_gaze else [],
+        "emotions": emotion_cols,
+        "aus": au_cols,
+        "blendshapes": bs_cols,
+        "va": ["valence", "arousal"] if has_va else [],
+    }
+    spans, start = {}, 0
+    for name, columns in groups.items():
+        spans[name] = slice(start, start + len(columns))
+        start += len(columns)
+    rows = _rows_as_floats(fex, [c for columns in groups.values() for c in columns])
+
     out: list[dict[str, Any]] = []
-    for (_, row), fi in zip(fex.iterrows(), face_idx_series):
+    for row, fi in zip(rows, face_idx_series):
         face: dict[str, Any] = {"face_idx": int(fi)}
         if has_rect:
-            face["rect"] = [
-                _clean(row.get("FaceRectX")),
-                _clean(row.get("FaceRectY")),
-                _clean(row.get("FaceRectWidth")),
-                _clean(row.get("FaceRectHeight")),
-            ]
-        lm = []
-        for xk, yk in landmark_keys:
-            lm.append(_clean(row.get(xk)))
-            lm.append(_clean(row.get(yk)))
-        face["lm"] = lm
+            face["rect"] = row[spans["rect"]]
+        face["lm"] = row[spans["lm"]]
         if has_pose:
-            face["pose"] = [
-                _clean(row.get("Pitch")),
-                _clean(row.get("Roll")),
-                _clean(row.get("Yaw")),
-            ]
+            face["pose"] = row[spans["pose"]]
         if has_gaze:
-            face["gaze"] = [
-                _clean(row.get("gaze_pitch")),
-                _clean(row.get("gaze_yaw")),
-            ]
+            face["gaze"] = row[spans["gaze"]]
         if emotion_cols:
-            face["emotions"] = {c: _clean(row.get(c)) for c in emotion_cols}
+            face["emotions"] = dict(zip(emotion_cols, row[spans["emotions"]]))
         if au_cols:
-            face["aus"] = {c: _clean(row.get(c)) for c in au_cols}
+            face["aus"] = dict(zip(au_cols, row[spans["aus"]]))
         if bs_cols:
-            face["blendshapes"] = {c: _clean(row.get(c)) for c in bs_cols}
+            face["blendshapes"] = dict(zip(bs_cols, row[spans["blendshapes"]]))
         if has_va:
-            v = _clean(row.get("valence"))
-            a = _clean(row.get("arousal"))
+            v, a = row[spans["va"]]
             if v is not None and a is not None:
                 face["valence_arousal"] = {"valence": v, "arousal": a}
         out.append(face)

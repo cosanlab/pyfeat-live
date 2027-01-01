@@ -368,19 +368,14 @@ def cluster_session(
     has_frame = "frame" in df.columns
     frame_all_zero = has_frame and (df["frame"] == 0).all()
 
-    def _frame(idx, row):
-        if has_frame and not frame_all_zero:
-            return int(row["frame"])
-        return idx
-
-    def _face_idx(row):
-        return int(row["face_idx"]) if has_face_idx else 0
+    if has_frame and not frame_all_zero:
+        frames = df["frame"].astype(int).tolist()
+    else:
+        frames = list(range(len(df)))
+    face_idxs = df["face_idx"].astype(int).tolist() if has_face_idx else [0] * len(df)
 
     return {
-        "cluster_assignments": [
-            (_frame(idx, row), _face_idx(row), cluster_ids_int[idx])
-            for idx, (_, row) in enumerate(df.iterrows())
-        ],
+        "cluster_assignments": list(zip(frames, face_idxs, cluster_ids_int)),
         "cluster_centroids": {
             int(cid): centroids[cid].tolist() for cid in unique_clusters
         },
